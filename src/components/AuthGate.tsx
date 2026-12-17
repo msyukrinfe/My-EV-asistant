@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { signInWithPopup } from 'firebase/auth';
-import { LogIn, ShieldCheck, AlertTriangle, Server } from 'lucide-react';
+import { LogIn, ShieldCheck, AlertTriangle, Server, Copy, Check } from 'lucide-react';
 import { auth, googleProvider } from '../lib/firebase';
 import type { ServerHealth } from '../types';
 
@@ -15,17 +15,42 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 }) => {
   const [signingIn, setSigningIn] = useState(false);
   const [localError, setLocalError] = useState('');
+  const [unauthorizedDomain, setUnauthorizedDomain] = useState(false);
+  const [copiedDomain, setCopiedDomain] = useState(false);
+
+  const currentHostname =
+    typeof window !== 'undefined' ? window.location.hostname : '';
+
+  const handleCopyDomain = async () => {
+    if (!currentHostname) return;
+    try {
+      await navigator.clipboard.writeText(currentHostname);
+      setCopiedDomain(true);
+      window.setTimeout(() => setCopiedDomain(false), 2500);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
 
   const handleGoogleSignIn = async () => {
     setLocalError('');
+    setUnauthorizedDomain(false);
     setSigningIn(true);
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
-      if (msg.includes('popup-closed-by-user')) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
+      if (msg.includes('popup-closed-by-user') || code === 'auth/popup-closed-by-user') {
         setLocalError('ยกเลิกการเข้าสู่ระบบ');
-      } else if (msg.includes('unauthorized-domain')) {
+      } else if (
+        msg.includes('unauthorized-domain') ||
+        code === 'auth/unauthorized-domain'
+      ) {
+        setUnauthorizedDomain(true);
         setLocalError(
           'โดเมนนี้ยังไม่ได้เพิ่มใน Authorized Domains ของ Firebase Authentication'
         );
@@ -87,9 +112,42 @@ export const AuthGate: React.FC<AuthGateProps> = ({
         )}
 
         {(authErrorMessage || localError) && (
-          <div className="mt-5 flex items-start gap-2.5 rounded-2xl border border-[#EF4444]/40 bg-[#EF4444]/10 p-3.5 text-xs text-[#F1F6FF]">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#EF4444]" />
-            <span>{authErrorMessage || localError}</span>
+          <div className="mt-5 rounded-2xl border border-[#EF4444]/40 bg-[#EF4444]/10 p-3.5 text-xs text-[#F1F6FF]">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#EF4444]" />
+              <div className="min-w-0 flex-1 space-y-2">
+                <p className="leading-relaxed">{authErrorMessage || localError}</p>
+                {unauthorizedDomain && currentHostname && (
+                  <div className="space-y-2 rounded-xl border border-[#F1F6FF]/15 bg-[#020617]/80 p-2.5">
+                    <p className="text-[11px] text-[#F1F6FF]/70">
+                      คัดลอก Domain ด้านล่างไปเพิ่มที่ Firebase Console &gt; Authentication &gt; Settings &gt; Authorized domains:
+                    </p>
+                    <div className="flex items-center justify-between gap-2">
+                      <code className="font-mono-tech min-w-0 flex-1 truncate rounded-lg bg-[#050B28] px-2.5 py-1.5 text-[11px] text-[#00E5FF]">
+                        {currentHostname}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={handleCopyDomain}
+                        className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-lg border border-[#00E5FF]/40 bg-[#0B2474]/60 px-2.5 py-1 text-[11px] font-medium text-[#F1F6FF] hover:bg-[#0B2474]"
+                      >
+                        {copiedDomain ? (
+                          <>
+                            <Check className="h-3.5 w-3.5 text-[#22C55E]" />
+                            <span>คัดลอกแล้ว</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3.5 w-3.5 text-[#00E5FF]" />
+                            <span>Copy Domain</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
           </div>
         )}
 
