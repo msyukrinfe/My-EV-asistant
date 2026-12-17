@@ -249,6 +249,7 @@ export async function generateEvoResponse(params: {
 
   const ai = new GoogleGenAI({
     apiKey: cfg.geminiApiKey,
+    apiVersion: 'v1beta',
     httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
   });
 

@@ -56,6 +56,7 @@ interface ChatViewProps {
   onStopSpeaking: () => void;
   onCopyMessage: (text: string) => void;
   onNotifyError: (msg: string) => void;
+  onOpenLiveVoice: () => void;
 }
 
 const QUICK_ACTIONS = [
@@ -109,6 +110,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onStopSpeaking,
   onCopyMessage,
   onNotifyError,
+  onOpenLiveVoice,
 }) => {
   const [attachedImage, setAttachedImage] = useState<CompressedImageResult | null>(null);
   const [compressingImage, setCompressingImage] = useState(false);
@@ -244,6 +246,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
         isSpeakingAudio={isSpeakingAudio}
         vehicleLabel={vehicleLabel}
         offlineMessage={offlineStatusText}
+        onOpenLiveVoice={onOpenLiveVoice}
+        liveDisabled={isBusy || serverUnready}
       />
 
       {/* Setup Warning Banner if Environment Incomplete */}

@@ -1,6 +1,11 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
-import { doc, getDocFromServer, initializeFirestore } from 'firebase/firestore';
+import {
+  doc,
+  enableNetwork,
+  getDocFromServer,
+  initializeFirestore,
+} from 'firebase/firestore';
 import appletFirebaseConfig from '../../firebase-applet-config.json';
 
 const envApiKey = import.meta.env.VITE_FIREBASE_API_KEY;
@@ -35,8 +40,8 @@ const databaseId = useEnvConfig
 const app = initializeApp(firebaseConfig);
 export const db =
   databaseId && databaseId !== '(default)'
-    ? initializeFirestore(app, { experimentalAutoDetectLongPolling: true }, databaseId)
-    : initializeFirestore(app, { experimentalAutoDetectLongPolling: true });
+    ? initializeFirestore(app, { experimentalForceLongPolling: true }, databaseId)
+    : initializeFirestore(app, { experimentalForceLongPolling: true });
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -69,6 +74,24 @@ export interface FirestoreErrorInfo {
   };
 }
 
+export function isFirestoreOfflineError(error: unknown): boolean {
+  const msg = (error instanceof Error ? error.message : String(error)).toLowerCase();
+  const code = (error as { code?: string } | null)?.code;
+  return (
+    code === 'unavailable' ||
+    msg.includes('the client is offline') ||
+    msg.includes('client is offline')
+  );
+}
+
+export async function ensureFirestoreOnline(): Promise<void> {
+  try {
+    await enableNetwork(db);
+  } catch {
+    // Ignore transient network toggle errors
+  }
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
@@ -91,7 +114,11 @@ export function handleFirestoreError(
     operationType,
     path,
   };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  if (isFirestoreOfflineError(error)) {
+    console.warn('Firestore Offline Warning: ', JSON.stringify(errInfo));
+  } else {
+    console.error('Firestore Error: ', JSON.stringify(errInfo));
+  }
   throw new Error(JSON.stringify(errInfo));
 }
 
@@ -104,19 +131,18 @@ export async function testFirestoreConnection(): Promise<{
   };
 
   try {
+    await ensureFirestoreOnline();
     await attempt();
     return { connected: true, offline: false };
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
+    if (isFirestoreOfflineError(error)) {
       await new Promise((resolve) => setTimeout(resolve, 1000));
       try {
+        await ensureFirestoreOnline();
         await attempt();
         return { connected: true, offline: false };
       } catch (retryError) {
-        if (
-          retryError instanceof Error &&
-          retryError.message.includes('the client is offline')
-        ) {
+        if (isFirestoreOfflineError(retryError)) {
           console.warn('Firestore client is currently offline.');
           return { connected: false, offline: true };
         }

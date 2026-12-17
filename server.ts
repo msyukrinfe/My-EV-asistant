@@ -6,6 +6,10 @@ import { fileURLToPath } from 'node:url';
 import {
   handleChatOrVisionRequest,
   handleHealthRequest,
+  handleLiveEndRequest,
+  handleLiveRagRequest,
+  handleLiveSessionCreateRequest,
+  handleLiveStatusRequest,
   handleUsageRequest,
 } from './server/routes/handlers.ts';
 
@@ -36,6 +40,26 @@ app.post('/api/chat', async (req, res) => {
 
 app.post('/api/vision', async (req, res) => {
   const result = await handleChatOrVisionRequest(req.headers.authorization, req.body, true);
+  res.status(result.status).json(result.body);
+});
+
+app.get('/api/live/status', async (req, res) => {
+  const result = await handleLiveStatusRequest(req.headers.authorization);
+  res.status(result.status).json(result.body);
+});
+
+app.post('/api/live/session', async (req, res) => {
+  const result = await handleLiveSessionCreateRequest(req.headers.authorization, req.body);
+  res.status(result.status).json(result.body);
+});
+
+app.post('/api/live/rag', async (req, res) => {
+  const result = await handleLiveRagRequest(req.headers.authorization, req.body);
+  res.status(result.status).json(result.body);
+});
+
+app.post('/api/live/end', async (req, res) => {
+  const result = await handleLiveEndRequest(req.headers.authorization, req.body);
   res.status(result.status).json(result.body);
 });
 

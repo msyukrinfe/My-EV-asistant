@@ -1,7 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import type { DocumentData, QueryDocumentSnapshot } from 'firebase/firestore';
-import { auth, testFirestoreConnection } from './lib/firebase';
+import {
+  auth,
+  ensureFirestoreOnline,
+  isFirestoreOfflineError,
+  testFirestoreConnection,
+} from './lib/firebase';
 import { retrieveRelevantManualChunks } from './lib/ragRetriever';
 import type { CompressedImageResult } from './lib/imageCompressor';
 import {
@@ -31,10 +36,12 @@ import {
 } from './services/firestoreService';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { useVoiceAssistant } from './hooks/useVoiceAssistant';
+import { useEvoLiveVoice } from './hooks/useEvoLiveVoice';
 import { AuthGate } from './components/AuthGate';
 import { ChatView } from './components/ChatView';
 import { CommandBackground } from './components/CommandBackground';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { EvoLiveVoiceView } from './components/EvoLiveVoiceView';
 import { HistoryView } from './components/HistoryView';
 import { KnowledgeBaseView } from './components/KnowledgeBaseView';
 import { MyCarView } from './components/MyCarView';
@@ -45,6 +52,7 @@ import type {
   ChatMessage,
   Conversation,
   EvoState,
+  LiveQuotaSnapshot,
   ManualCitation,
   ManualDocument,
   NavTab,
@@ -67,6 +75,8 @@ function MainApp() {
   const [preferences, setPreferences] =
     useState<Omit<UserPreferences, 'ownerId'>>(DEFAULT_PREFERENCES);
   const [usage, setUsage] = useState<UsageSnapshot | null>(null);
+  const [liveUsage, setLiveUsage] = useState<LiveQuotaSnapshot | null>(null);
+  const [isLiveVoiceOpen, setIsLiveVoiceOpen] = useState(false);
 
   const [vehicles, setVehicles] = useState<VehicleProfile[]>([]);
   const [loadingVehicles, setLoadingVehicles] = useState(false);
@@ -169,6 +179,33 @@ function MainApp() {
     }
   }, [user]);
 
+  const handleLiveConversationSaved = useCallback(
+    (savedConvId: string) => {
+      void refreshConversations();
+      if (user && activeConversationId === savedConvId) {
+        void listMessages(user.uid, savedConvId, 80)
+          .then((msgs) => setMessages(msgs))
+          .catch(() => {});
+      }
+    },
+    [activeConversationId, refreshConversations, user]
+  );
+
+  const liveVoice = useEvoLiveVoice({
+    uid: user?.uid || '',
+    isOnline,
+    activeVehicle,
+    onLiveUsageChange: setLiveUsage,
+    onConversationSaved: handleLiveConversationSaved,
+  });
+
+  const handleOpenLiveVoice = useCallback(() => {
+    voice.stopSpeaking();
+    voice.stopListening();
+    void liveVoice.refreshLiveStatus();
+    setIsLiveVoiceOpen(true);
+  }, [liveVoice, voice]);
+
   // Hydrate owner workspace once signed in
   useEffect(() => {
     if (!authReady || !user) return;
@@ -191,6 +228,7 @@ function MainApp() {
           }
         }
 
+        await ensureFirestoreOnline();
         await ensureUserProfile(user);
         if (cancelled) return;
 
@@ -215,7 +253,14 @@ function MainApp() {
         setConvCursor(convs.lastDoc);
         setHasMoreConvs(convs.hasMore);
       } catch (err) {
-        console.error('Bootstrap error:', err);
+        if (isFirestoreOfflineError(err)) {
+          console.warn('Firestore client is offline during bootstrap.');
+          if (!cancelled) {
+            showToast('กำลังเชื่อมต่อ Cloud Firestore อีกครั้ง หากยังไม่โหลดกรุณารีเฟรชหน้าเว็บ', 'error');
+          }
+        } else {
+          console.error('Bootstrap error:', err);
+        }
       }
     };
 
@@ -560,13 +605,15 @@ function MainApp() {
 
   const handleSignOut = useCallback(async () => {
     voice.stopSpeaking();
+    await liveVoice.endSession();
+    setIsLiveVoiceOpen(false);
     await signOut(auth);
     setConversations([]);
     setMessages([]);
     setVehicles([]);
     setDocuments([]);
     setActiveConversationId(null);
-  }, [voice]);
+  }, [liveVoice, voice]);
 
   const evoState: EvoState = useMemo(() => {
     if (isThinking) return 'thinking';
@@ -640,6 +687,7 @@ function MainApp() {
             onStopSpeaking={voice.stopSpeaking}
             onCopyMessage={handleCopyMessage}
             onNotifyError={(msg) => showToast(msg, 'error')}
+            onOpenLiveVoice={handleOpenLiveVoice}
           />
         )}
 
@@ -688,6 +736,7 @@ function MainApp() {
             userDisplayName={user.displayName || ''}
             serverHealth={serverHealth}
             usage={usage}
+            liveUsage={liveUsage}
             isOnline={isOnline}
             preferences={preferences}
             availableVoices={voice.availableVoices}
@@ -700,6 +749,35 @@ function MainApp() {
           />
         )}
       </NavigationShell>
+
+      {isLiveVoiceOpen && (
+        <EvoLiveVoiceView
+          liveState={liveVoice.liveState}
+          transportMode={liveVoice.transportMode}
+          isMuted={liveVoice.isMuted}
+          elapsedSeconds={liveVoice.elapsedSeconds}
+          maxSessionSeconds={liveVoice.maxSessionSeconds}
+          errorMessage={liveVoice.errorMessage}
+          errorCode={liveVoice.errorCode}
+          quotaBlocked={liveVoice.quotaBlocked}
+          liveUsage={liveVoice.liveUsage}
+          liveModel={liveVoice.liveModel}
+          transcripts={liveVoice.transcripts}
+          activeCitations={liveVoice.activeCitations}
+          micLevel={liveVoice.micLevel}
+          speakerLevel={liveVoice.speakerLevel}
+          isToolSearching={liveVoice.isToolSearching}
+          isSupportedBrowser={liveVoice.isSupportedBrowser}
+          isOnline={isOnline}
+          evoAnimationEnabled={preferences.evoAnimation}
+          activeVehicle={activeVehicle}
+          onStartSession={liveVoice.startSession}
+          onToggleMute={liveVoice.toggleMute}
+          onEndSession={liveVoice.endSession}
+          onResetStaleSession={liveVoice.resetStaleSession}
+          onExitToClassicMode={() => setIsLiveVoiceOpen(false)}
+        />
+      )}
     </div>
   );
 }

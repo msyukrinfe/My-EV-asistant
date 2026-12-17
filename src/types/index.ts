@@ -123,8 +123,12 @@ export interface ServerHealth {
   hasFirebaseProject: boolean;
   adminFirestoreEnabled: boolean;
   configuredModel: string;
+  liveModel?: string;
+  liveSupported?: boolean;
   maxDailyRequests: number;
   maxMinuteRequests: number;
+  maxLiveSessionsPerDay?: number;
+  maxLiveSessionSeconds?: number;
 }
 
 export interface UsageSnapshot {
@@ -134,6 +138,38 @@ export interface UsageSnapshot {
   minuteUsed: number;
   minuteLimit: number;
   storageMode: 'firestore-transaction' | 'server-memory';
+}
+
+export type EvoLiveState =
+  | 'connecting'
+  | 'listening'
+  | 'thinking'
+  | 'speaking'
+  | 'muted'
+  | 'disconnected'
+  | 'error';
+
+export type LiveTransportMode = 'webrtc' | 'websocket' | 'none';
+
+export interface LiveQuotaSnapshot {
+  dateId: string;
+  dailyUsed: number;
+  dailyLimit: number;
+  maxSessionSeconds: number;
+  activeSessionId: string | null;
+  activeExpiresAt: number | null;
+  quotaExhaustedToday: boolean;
+  storageMode: 'firestore-transaction' | 'server-memory';
+  persistentAcrossInstances: boolean;
+}
+
+export interface LiveTranscriptTurn {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  interim?: boolean;
+  sources?: ManualCitation[];
+  timestamp: number;
 }
 
 export interface PdfImportCheckpoint {

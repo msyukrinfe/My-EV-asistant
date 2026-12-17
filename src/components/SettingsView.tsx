@@ -15,13 +15,19 @@ import {
 } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { ConfirmDialog } from './ConfirmDialog';
-import type { ServerHealth, UsageSnapshot, UserPreferences } from '../types';
+import type {
+  LiveQuotaSnapshot,
+  ServerHealth,
+  UsageSnapshot,
+  UserPreferences,
+} from '../types';
 
 interface SettingsViewProps {
   userEmail: string;
   userDisplayName: string;
   serverHealth: ServerHealth | null;
   usage: UsageSnapshot | null;
+  liveUsage?: LiveQuotaSnapshot | null;
   isOnline: boolean;
   preferences: Omit<UserPreferences, 'ownerId'>;
   availableVoices: SpeechSynthesisVoice[];
@@ -40,6 +46,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   userDisplayName,
   serverHealth,
   usage,
+  liveUsage,
   isOnline,
   preferences,
   availableVoices,
@@ -122,6 +129,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 {usage
                   ? `${usage.dailyUsed} / ${usage.dailyLimit} ครั้ง (จำกัด ${usage.minuteLimit} ครั้ง/นาที)`
                   : 'ยังไม่มีข้อมูล'}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[#F1F6FF]/70">โหมด EVO Live Voice (Real-time)</span>
+              <span className="font-mono-tech font-medium text-[#00E5FF]">
+                {serverHealth?.liveModel || 'gemini-live-duplex-1'}
+                {liveUsage
+                  ? ` · ใช้แล้ว ${liveUsage.dailyUsed}/${liveUsage.dailyLimit} เซสชัน (${Math.round(liveUsage.maxSessionSeconds / 60)} นาที/ครั้ง)`
+                  : ''}
               </span>
             </div>
 

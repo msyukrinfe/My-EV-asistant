@@ -16,7 +16,13 @@ import {
   type DocumentData,
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import {
+  db,
+  ensureFirestoreOnline,
+  handleFirestoreError,
+  isFirestoreOfflineError,
+  OperationType,
+} from '../lib/firebase';
 import type {
   ChatMessage,
   Conversation,
@@ -42,29 +48,52 @@ function toMillis(ts: unknown): number {
   return 0;
 }
 
+async function withOfflineRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastError = err;
+      if (!isFirestoreOfflineError(err) || attempt === maxRetries) {
+        throw err;
+      }
+      await ensureFirestoreOnline();
+      await new Promise((resolve) => setTimeout(resolve, 700 * (attempt + 1)));
+    }
+  }
+  throw lastError;
+}
+
 export async function ensureUserProfile(user: User): Promise<void> {
   const path = `users/${user.uid}`;
   const ref = doc(db, path);
   try {
-    const snap = await getDoc(ref);
-    if (!snap.exists()) {
-      await setDoc(ref, {
-        uid: user.uid,
-        email: (user.email || '').slice(0, 254),
-        displayName: (user.displayName || '').slice(0, 120),
-        photoURL: (user.photoURL || '').slice(0, 512),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await updateDoc(ref, {
-        email: (user.email || '').slice(0, 254),
-        displayName: (user.displayName || '').slice(0, 120),
-        photoURL: (user.photoURL || '').slice(0, 512),
-        updatedAt: serverTimestamp(),
-      });
-    }
+    await withOfflineRetry(async () => {
+      const snap = await getDoc(ref);
+      if (!snap.exists()) {
+        await setDoc(ref, {
+          uid: user.uid,
+          email: (user.email || '').slice(0, 254),
+          displayName: (user.displayName || '').slice(0, 120),
+          photoURL: (user.photoURL || '').slice(0, 512),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await updateDoc(ref, {
+          email: (user.email || '').slice(0, 254),
+          displayName: (user.displayName || '').slice(0, 120),
+          photoURL: (user.photoURL || '').slice(0, 512),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
   } catch (err) {
+    if (isFirestoreOfflineError(err)) {
+      console.warn('Firestore offline during ensureUserProfile, continuing without fatal error.');
+      return;
+    }
     handleFirestoreError(err, OperationType.WRITE, path);
   }
 }
@@ -75,8 +104,8 @@ export async function ensureUserProfile(user: User): Promise<void> {
 export async function listVehicles(uid: string): Promise<VehicleProfile[]> {
   const path = `users/${uid}/vehicles`;
   try {
-    const snap = await getDocs(
-      query(collection(db, path), where('ownerId', '==', uid), limit(20))
+    const snap = await withOfflineRetry(() =>
+      getDocs(query(collection(db, path), where('ownerId', '==', uid), limit(20)))
     );
     return snap.docs
       .map((d) => ({ id: d.id, ...(d.data() as Omit<VehicleProfile, 'id'>) }))
@@ -169,7 +198,7 @@ export async function listConversations(
         )
       : query(collection(db, path), where('ownerId', '==', uid), limit(pageLimit));
 
-    const snap = await getDocs(q);
+    const snap = await withOfflineRetry(() => getDocs(q));
     const items = snap.docs
       .map((d) => {
         const data = d.data() as Omit<Conversation, 'id'>;
@@ -365,8 +394,8 @@ export async function exportConversationsBundle(uid: string): Promise<{
 export async function listManualDocuments(uid: string): Promise<ManualDocument[]> {
   const path = `users/${uid}/documents`;
   try {
-    const snap = await getDocs(
-      query(collection(db, path), where('ownerId', '==', uid), limit(50))
+    const snap = await withOfflineRetry(() =>
+      getDocs(query(collection(db, path), where('ownerId', '==', uid), limit(50)))
     );
     return snap.docs
       .map((d) => ({ id: d.id, ...(d.data() as Omit<ManualDocument, 'id'>) }))
@@ -382,12 +411,15 @@ export async function listManualDocuments(uid: string): Promise<ManualDocument[]
 export async function getUserPreferences(uid: string): Promise<UserPreferences> {
   const path = `users/${uid}/settings/preferences`;
   try {
-    const snap = await getDoc(doc(db, path));
+    const snap = await withOfflineRetry(() => getDoc(doc(db, path)));
     if (snap.exists()) {
       return snap.data() as UserPreferences;
     }
     return { ownerId: uid, ...DEFAULT_PREFERENCES };
   } catch (err) {
+    if (isFirestoreOfflineError(err)) {
+      return { ownerId: uid, ...DEFAULT_PREFERENCES };
+    }
     handleFirestoreError(err, OperationType.GET, path);
   }
 }

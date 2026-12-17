@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { AudioLines } from 'lucide-react';
 import type { EvoState } from '../types';
 
 interface EvoAvatarPanelProps {
@@ -8,6 +9,8 @@ interface EvoAvatarPanelProps {
   isSpeakingAudio: boolean;
   vehicleLabel?: string;
   offlineMessage?: string;
+  onOpenLiveVoice?: () => void;
+  liveDisabled?: boolean;
 }
 
 const STATE_CONFIG: Record<
@@ -179,6 +182,8 @@ export const EvoAvatarPanel: React.FC<EvoAvatarPanelProps> = ({
   isSpeakingAudio,
   vehicleLabel,
   offlineMessage,
+  onOpenLiveVoice,
+  liveDisabled,
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
   const cfg = STATE_CONFIG[state];
@@ -281,6 +286,19 @@ export const EvoAvatarPanel: React.FC<EvoAvatarPanelProps> = ({
             </p>
           )}
         </div>
+
+        {onOpenLiveVoice && (
+          <button
+            type="button"
+            disabled={liveDisabled}
+            onClick={onOpenLiveVoice}
+            title="เปิดโหมดสนทนาด้วยเสียง Real-time (EVO Live Voice)"
+            className="inline-flex min-h-[42px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl border border-[#00E5FF]/50 bg-[#0B2474]/60 px-3 py-2 text-xs font-semibold text-[#00E5FF] shadow-sm shadow-[#00E5FF]/15 transition-all hover:bg-[#00E5FF]/15 active:scale-95 disabled:opacity-45 sm:px-3.5"
+          >
+            <AudioLines className="h-4 w-4 shrink-0" />
+            <span className="hidden xs:inline sm:inline">Live Voice</span>
+          </button>
+        )}
       </div>
     </div>
   );

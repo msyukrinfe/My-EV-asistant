@@ -15,6 +15,19 @@ import {
   consumeAiQuotaOrThrow,
   getUsageSnapshot,
 } from '../services/rateLimitService.ts';
+import {
+  LiveQuotaError,
+  acquireLiveSessionSlot,
+  activateLiveSessionSlot,
+  getLiveQuotaSnapshot,
+  releaseLiveSessionSlot,
+  validateActiveLiveSession,
+} from '../services/liveQuotaService.ts';
+import { searchManualForLiveSession } from '../services/liveRagService.ts';
+import {
+  cancelLiveVoiceInteraction,
+  createLiveVoiceSession,
+} from '../services/liveSessionService.ts';
 
 export interface ApiResponse {
   status: number;
@@ -89,8 +102,12 @@ export async function handleHealthRequest(): Promise<ApiResponse> {
       hasFirebaseProject: Boolean(cfg.firebaseProjectId),
       adminFirestoreEnabled: Boolean(cfg.firebaseClientEmail && cfg.firebasePrivateKey),
       configuredModel: cfg.geminiModel,
+      liveModel: cfg.geminiLiveModel,
+      liveSupported: Boolean(cfg.geminiApiKey && (cfg.ownerEmail || cfg.ownerUid)),
       maxDailyRequests: cfg.maxAiRequestsPerDay,
       maxMinuteRequests: cfg.maxAiRequestsPerMinute,
+      maxLiveSessionsPerDay: cfg.maxLiveSessionsPerDay,
+      maxLiveSessionSeconds: cfg.maxLiveSessionSeconds,
     },
   };
 }
@@ -100,6 +117,187 @@ export async function handleUsageRequest(authHeader: string | undefined): Promis
     const owner = await verifyOwnerRequest(authHeader);
     const usage = await getUsageSnapshot(owner.uid);
     return { status: 200, body: { ok: true, usage } };
+  } catch (err) {
+    return formatErrorResponse(err);
+  }
+}
+
+export async function handleLiveStatusRequest(authHeader: string | undefined): Promise<ApiResponse> {
+  try {
+    const owner = await verifyOwnerRequest(authHeader);
+    const cfg = getServerConfig();
+    const liveUsage = await getLiveQuotaSnapshot(owner.uid);
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        liveModel: cfg.geminiLiveModel,
+        liveSupported: Boolean(cfg.geminiApiKey && (cfg.ownerEmail || cfg.ownerUid)),
+        liveUsage,
+      },
+    };
+  } catch (err) {
+    return formatErrorResponse(err);
+  }
+}
+
+export async function handleLiveSessionCreateRequest(
+  authHeader: string | undefined,
+  body: unknown
+): Promise<ApiResponse> {
+  try {
+    const owner = await verifyOwnerRequest(authHeader);
+    const cfg = getServerConfig();
+
+    if (!cfg.geminiApiKey) {
+      return {
+        status: 503,
+        body: {
+          ok: false,
+          code: 'GEMINI_KEY_MISSING',
+          message: 'ยังไม่ได้ตั้งค่า GEMINI_API_KEY บนเซิร์ฟเวอร์',
+        },
+      };
+    }
+
+    const payload =
+      body && typeof body === 'object' ? (body as Record<string, unknown>) : {};
+    const safeVehicle = sanitizeVehicle(payload.vehicle);
+
+    const slot = await acquireLiveSessionSlot(owner.uid);
+
+    try {
+      const session = await createLiveVoiceSession({
+        vehicle: safeVehicle,
+        expiresAtMs: slot.expiresAtMs,
+      });
+
+      const updatedUsage = await activateLiveSessionSlot(
+        owner.uid,
+        slot.reservationId,
+        session.interactionId,
+        session.expiresAtMs
+      );
+
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          interactionId: session.interactionId,
+          authToken: session.authToken,
+          expiresAt: session.expiresAt,
+          expiresAtMs: session.expiresAtMs,
+          maxSessionSeconds: session.maxSessionSeconds,
+          model: session.model,
+          transportHint: 'webrtc',
+          liveUsage: updatedUsage,
+        },
+      };
+    } catch (err) {
+      const isQuotaErr = err instanceof GeminiServiceError && err.statusCode === 429;
+      const releasedUsage = await releaseLiveSessionSlot(owner.uid, slot.reservationId, {
+        refundDaily: true,
+        markQuotaExhausted: isQuotaErr,
+      });
+      const formatted = formatErrorResponse(err);
+      formatted.body.liveUsage = releasedUsage;
+      return formatted;
+    }
+  } catch (err) {
+    return formatErrorResponse(err);
+  }
+}
+
+export async function handleLiveRagRequest(
+  authHeader: string | undefined,
+  body: unknown
+): Promise<ApiResponse> {
+  try {
+    const owner = await verifyOwnerRequest(authHeader);
+    const idToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+
+    if (!body || typeof body !== 'object') {
+      return {
+        status: 400,
+        body: { ok: false, code: 'INVALID_PAYLOAD', message: 'รูปแบบข้อมูลคำขอไม่ถูกต้อง' },
+      };
+    }
+
+    const payload = body as Record<string, unknown>;
+    const interactionId = sanitizeString(payload.interactionId, 256);
+    const queryText = sanitizeString(payload.query, 1000);
+    const vehicleModelHint = sanitizeString(payload.vehicleModel, 120);
+    const vehicleBrandHint = sanitizeString(payload.vehicleBrand, 80);
+
+    if (!interactionId) {
+      return {
+        status: 400,
+        body: { ok: false, code: 'MISSING_SESSION_ID', message: 'ไม่พบรหัส Live Session' },
+      };
+    }
+
+    if (!queryText) {
+      return {
+        status: 400,
+        body: { ok: false, code: 'EMPTY_QUERY', message: 'กรุณาระบุคำค้นหาสำหรับคู่มือรถ' },
+      };
+    }
+
+    const sessionCheck = await validateActiveLiveSession(owner.uid, interactionId);
+    if (!sessionCheck.valid) {
+      return {
+        status: 403,
+        body: {
+          ok: false,
+          code: 'INVALID_LIVE_SESSION',
+          message: sessionCheck.reason || 'Live Session ไม่ถูกต้องหรือหมดอายุแล้ว',
+        },
+      };
+    }
+
+    const ragResult = await searchManualForLiveSession({
+      uid: owner.uid,
+      idToken,
+      queryText,
+      vehicleModelHint,
+      vehicleBrandHint,
+      maxChunks: 4,
+    });
+
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        ...ragResult,
+      },
+    };
+  } catch (err) {
+    return formatErrorResponse(err);
+  }
+}
+
+export async function handleLiveEndRequest(
+  authHeader: string | undefined,
+  body: unknown
+): Promise<ApiResponse> {
+  try {
+    const owner = await verifyOwnerRequest(authHeader);
+    const payload =
+      body && typeof body === 'object' ? (body as Record<string, unknown>) : {};
+    const interactionId = sanitizeString(payload.interactionId, 256);
+
+    if (interactionId) {
+      await cancelLiveVoiceInteraction(interactionId);
+    }
+
+    const liveUsage = await releaseLiveSessionSlot(owner.uid, interactionId || undefined);
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        liveUsage,
+      },
+    };
   } catch (err) {
     return formatErrorResponse(err);
   }
@@ -236,6 +434,17 @@ function formatErrorResponse(err: unknown): ApiResponse {
         message: err.message,
         retryAfterSeconds: err.retryAfterSeconds,
         usage: err.usage,
+      },
+    };
+  }
+  if (err instanceof LiveQuotaError) {
+    return {
+      status: err.statusCode,
+      body: {
+        ok: false,
+        code: err.code,
+        message: err.message,
+        liveUsage: err.liveUsage,
       },
     };
   }
