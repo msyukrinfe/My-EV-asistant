@@ -1,0 +1,256 @@
+import { getServerConfig } from '../config/env.ts';
+import { AuthError, verifyOwnerRequest } from '../services/authService.ts';
+import {
+  GeminiServiceError,
+  generateEvoResponse,
+} from '../services/geminiService.ts';
+import type {
+  ChatHistoryTurn,
+  RetrievedManualChunk,
+  SafeVehicleContext,
+} from '../services/geminiService.ts';
+import {
+  RateLimitError,
+  checkDuplicateRequestId,
+  consumeAiQuotaOrThrow,
+  getUsageSnapshot,
+} from '../services/rateLimitService.ts';
+
+export interface ApiResponse {
+  status: number;
+  body: Record<string, unknown>;
+}
+
+const ALLOWED_IMAGE_MIME = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const MAX_IMAGE_BYTES = 1_150_000; // ~1.1 MB decoded ceiling
+
+function sanitizeString(val: unknown, maxLen: number): string {
+  if (typeof val !== 'string') return '';
+  return val.trim().slice(0, maxLen);
+}
+
+function sanitizeVehicle(raw: unknown): SafeVehicleContext | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const v = raw as Record<string, unknown>;
+  // Explicitly extract ONLY safe technical fields (never phone/VIN/plate/PII)
+  return {
+    nickname: sanitizeString(v.nickname, 80) || undefined,
+    brand: sanitizeString(v.brand, 80) || undefined,
+    model: sanitizeString(v.model, 100) || undefined,
+    variant: sanitizeString(v.variant, 100) || undefined,
+    modelYear: sanitizeString(v.modelYear, 16) || undefined,
+    batteryCapacityKwh: sanitizeString(v.batteryCapacityKwh, 32) || undefined,
+    batteryType: sanitizeString(v.batteryType, 60) || undefined,
+    acChargePowerKw: sanitizeString(v.acChargePowerKw, 32) || undefined,
+    dcChargePowerKw: sanitizeString(v.dcChargePowerKw, 32) || undefined,
+    standardRangeKm: sanitizeString(v.standardRangeKm, 32) || undefined,
+    latestOdometerKm: sanitizeString(v.latestOdometerKm, 32) || undefined,
+    warrantyInfo: sanitizeString(v.warrantyInfo, 400) || undefined,
+  };
+}
+
+function sanitizeChunks(raw: unknown): RetrievedManualChunk[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .slice(0, 5)
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => ({
+      documentName: sanitizeString(item.documentName, 200) || 'คู่มือรถยนต์',
+      vehicleModel: sanitizeString(item.vehicleModel, 120) || undefined,
+      vehicleVariant: sanitizeString(item.vehicleVariant, 120) || undefined,
+      manualVersion: sanitizeString(item.manualVersion, 60) || undefined,
+      pageNumber: Number.isInteger(item.pageNumber) && Number(item.pageNumber) > 0 ? Number(item.pageNumber) : 1,
+      sectionTitle: sanitizeString(item.sectionTitle, 200) || undefined,
+      content: sanitizeString(item.content, 2000),
+    }))
+    .filter((c) => c.content.length > 0);
+}
+
+function sanitizeHistory(raw: unknown): ChatHistoryTurn[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .slice(-6)
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => ({
+      role: (item.role === 'assistant' ? 'assistant' : 'user') as 'user' | 'assistant',
+      content: sanitizeString(item.content, 800),
+    }))
+    .filter((h) => h.content.length > 0);
+}
+
+export async function handleHealthRequest(): Promise<ApiResponse> {
+  const cfg = getServerConfig();
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      hasGeminiKey: Boolean(cfg.geminiApiKey),
+      hasOwnerAllowlist: Boolean(cfg.ownerEmail || cfg.ownerUid),
+      hasFirebaseProject: Boolean(cfg.firebaseProjectId),
+      adminFirestoreEnabled: Boolean(cfg.firebaseClientEmail && cfg.firebasePrivateKey),
+      configuredModel: cfg.geminiModel,
+      maxDailyRequests: cfg.maxAiRequestsPerDay,
+      maxMinuteRequests: cfg.maxAiRequestsPerMinute,
+    },
+  };
+}
+
+export async function handleUsageRequest(authHeader: string | undefined): Promise<ApiResponse> {
+  try {
+    const owner = await verifyOwnerRequest(authHeader);
+    const usage = await getUsageSnapshot(owner.uid);
+    return { status: 200, body: { ok: true, usage } };
+  } catch (err) {
+    return formatErrorResponse(err);
+  }
+}
+
+export async function handleChatOrVisionRequest(
+  authHeader: string | undefined,
+  body: unknown,
+  requireImage: boolean
+): Promise<ApiResponse> {
+  try {
+    const owner = await verifyOwnerRequest(authHeader);
+
+    if (!body || typeof body !== 'object') {
+      return {
+        status: 400,
+        body: { ok: false, code: 'INVALID_PAYLOAD', message: 'รูปแบบข้อมูลคำขอไม่ถูกต้อง' },
+      };
+    }
+
+    const payload = body as Record<string, unknown>;
+    const requestId = sanitizeString(payload.requestId, 100);
+    if (requestId && checkDuplicateRequestId(owner.uid, requestId)) {
+      return {
+        status: 409,
+        body: {
+          ok: false,
+          code: 'DUPLICATE_REQUEST',
+          message: 'คำขอนี้กำลังถูกประมวลผลหรือส่งซ้ำแล้ว',
+        },
+      };
+    }
+
+    const question = sanitizeString(payload.question, 4000);
+    if (!question && !requireImage) {
+      return {
+        status: 400,
+        body: { ok: false, code: 'EMPTY_QUESTION', message: 'กรุณาพิมพ์คำถามก่อนส่ง' },
+      };
+    }
+
+    let validatedImage:
+      | { mimeType: 'image/jpeg' | 'image/png' | 'image/webp'; base64Data: string }
+      | undefined;
+
+    if (payload.image && typeof payload.image === 'object') {
+      const imgObj = payload.image as Record<string, unknown>;
+      const mimeType = sanitizeString(imgObj.mimeType, 40);
+      const rawBase64 = typeof imgObj.base64Data === 'string' ? imgObj.base64Data.trim() : '';
+
+      if (!ALLOWED_IMAGE_MIME.has(mimeType)) {
+        return {
+          status: 400,
+          body: {
+            ok: false,
+            code: 'UNSUPPORTED_IMAGE_TYPE',
+            message: 'รองรับเฉพาะรูปภาพ JPEG, PNG และ WebP เท่านั้น',
+          },
+        };
+      }
+
+      const cleanedBase64 = rawBase64.replace(/^data:image\/[a-zA-Z+]+;base64,/, '');
+      if (!cleanedBase64 || !/^[A-Za-z0-9+/=]+$/.test(cleanedBase64)) {
+        return {
+          status: 400,
+          body: { ok: false, code: 'INVALID_IMAGE_DATA', message: 'ข้อมูลรูปภาพไม่ถูกต้อง' },
+        };
+      }
+
+      const byteLength = Buffer.from(cleanedBase64, 'base64').byteLength;
+      if (byteLength > MAX_IMAGE_BYTES) {
+        return {
+          status: 413,
+          body: {
+            ok: false,
+            code: 'IMAGE_TOO_LARGE',
+            message: 'ขนาดรูปภาพเกินขีดจำกัด (~1 MB) กรุณาลองเลือกรูปใหม่',
+          },
+        };
+      }
+
+      validatedImage = {
+        mimeType: mimeType as 'image/jpeg' | 'image/png' | 'image/webp',
+        base64Data: cleanedBase64,
+      };
+    } else if (requireImage) {
+      return {
+        status: 400,
+        body: { ok: false, code: 'IMAGE_REQUIRED', message: 'กรุณาแนบรูปภาพที่ต้องการวิเคราะห์' },
+      };
+    }
+
+    const usage = await consumeAiQuotaOrThrow(owner.uid);
+
+    const effectiveQuestion =
+      question || 'ช่วยวิเคราะห์รูปภาพหน้าปัด ไฟแจ้งเตือน หรืออุปกรณ์รถ EV นี้ให้หน่อยครับ';
+
+    const aiResult = await generateEvoResponse({
+      question: effectiveQuestion,
+      vehicle: sanitizeVehicle(payload.vehicle),
+      chunks: sanitizeChunks(payload.chunks),
+      history: sanitizeHistory(payload.history),
+      image: validatedImage,
+    });
+
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        reply: aiResult.reply,
+        model: aiResult.model,
+        usage,
+        requestId: requestId || undefined,
+      },
+    };
+  } catch (err) {
+    return formatErrorResponse(err);
+  }
+}
+
+function formatErrorResponse(err: unknown): ApiResponse {
+  if (err instanceof AuthError) {
+    return {
+      status: err.statusCode,
+      body: { ok: false, code: err.code, message: err.message },
+    };
+  }
+  if (err instanceof RateLimitError) {
+    return {
+      status: err.statusCode,
+      body: {
+        ok: false,
+        code: err.code,
+        message: err.message,
+        retryAfterSeconds: err.retryAfterSeconds,
+        usage: err.usage,
+      },
+    };
+  }
+  if (err instanceof GeminiServiceError) {
+    return {
+      status: err.statusCode,
+      body: { ok: false, code: err.code, message: err.message },
+    };
+  }
+  return {
+    status: 500,
+    body: {
+      ok: false,
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'เกิดข้อผิดพลาดภายในเซิร์ฟเวอร์ กรุณาลองใหม่อีกครั้ง',
+    },
+  };
+}

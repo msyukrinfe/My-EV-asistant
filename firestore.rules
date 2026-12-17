@@ -1,0 +1,354 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Default Deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Global Hardened Primitives
+    // ---------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isVerifiedUser() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOptString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    // ---------------------------------------------------------
+    // Validation Blueprints
+    // ---------------------------------------------------------
+    function isValidUserProfile(data, uid) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid == uid && data.uid == request.auth.uid &&
+        data.email is string && data.email.size() <= 254 &&
+        isOptString(data, 'displayName', 120) &&
+        isOptString(data, 'photoURL', 512) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidVehicle(data, uid) {
+      return data.keys().hasAll(['ownerId', 'brand', 'model', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'ownerId', 'nickname', 'brand', 'model', 'variant', 'modelYear',
+          'color', 'deliveryDate', 'batteryCapacityKwh', 'batteryType',
+          'acChargePowerKw', 'dcChargePowerKw', 'standardRangeKm',
+          'latestOdometerKm', 'warrantyInfo', 'serviceCenterPhone',
+          'emergencyPhone', 'notes', 'isPrimary', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId is string && data.ownerId == uid && data.ownerId == request.auth.uid &&
+        data.brand is string && data.brand.size() >= 1 && data.brand.size() <= 80 &&
+        data.model is string && data.model.size() >= 1 && data.model.size() <= 100 &&
+        isOptString(data, 'nickname', 80) &&
+        isOptString(data, 'variant', 100) &&
+        isOptString(data, 'modelYear', 16) &&
+        isOptString(data, 'color', 50) &&
+        isOptString(data, 'deliveryDate', 32) &&
+        isOptString(data, 'batteryCapacityKwh', 32) &&
+        isOptString(data, 'batteryType', 60) &&
+        isOptString(data, 'acChargePowerKw', 32) &&
+        isOptString(data, 'dcChargePowerKw', 32) &&
+        isOptString(data, 'standardRangeKm', 32) &&
+        isOptString(data, 'latestOdometerKm', 32) &&
+        isOptString(data, 'warrantyInfo', 400) &&
+        isOptString(data, 'serviceCenterPhone', 40) &&
+        isOptString(data, 'emergencyPhone', 40) &&
+        isOptString(data, 'notes', 1000) &&
+        (!('isPrimary' in data) || data.isPrimary is bool) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidConversation(data, uid) {
+      return data.keys().hasAll(['ownerId', 'title', 'messageCount', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'title', 'vehicleId', 'lastMessagePreview', 'messageCount', 'createdAt', 'updatedAt']) &&
+        data.ownerId is string && data.ownerId == uid && data.ownerId == request.auth.uid &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        isOptString(data, 'vehicleId', 128) &&
+        isOptString(data, 'lastMessagePreview', 240) &&
+        data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 5000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMessage(data, uid, conversationId) {
+      return data.keys().hasAll(['ownerId', 'conversationId', 'role', 'content', 'createdAt']) &&
+        data.keys().hasOnly(['ownerId', 'conversationId', 'role', 'content', 'hasImage', 'imageNote', 'urgencyLevel', 'sources', 'createdAt']) &&
+        data.ownerId is string && data.ownerId == uid && data.ownerId == request.auth.uid &&
+        data.conversationId is string && data.conversationId == conversationId &&
+        data.role is string && (data.role == 'user' || data.role == 'assistant') &&
+        data.content is string && data.content.size() >= 1 && data.content.size() <= 16000 &&
+        (!('hasImage' in data) || data.hasImage is bool) &&
+        isOptString(data, 'imageNote', 200) &&
+        isOptString(data, 'urgencyLevel', 80) &&
+        (!('sources' in data) || (
+          data.sources is list && data.sources.size() <= 8 &&
+          (data.sources.size() == 0 || data.sources[0] is map)
+        )) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidDocument(data, uid) {
+      return data.keys().hasAll(['ownerId', 'documentName', 'totalPages', 'processedPages', 'totalChunks', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'ownerId', 'documentName', 'vehicleModel', 'vehicleVariant',
+          'manualVersion', 'totalPages', 'processedPages', 'totalChunks',
+          'failedPagesCount', 'failedPages', 'status', 'errorMessage',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId is string && data.ownerId == uid && data.ownerId == request.auth.uid &&
+        data.documentName is string && data.documentName.size() >= 1 && data.documentName.size() <= 200 &&
+        isOptString(data, 'vehicleModel', 120) &&
+        isOptString(data, 'vehicleVariant', 120) &&
+        isOptString(data, 'manualVersion', 60) &&
+        data.totalPages is int && data.totalPages >= 0 && data.totalPages <= 5000 &&
+        data.processedPages is int && data.processedPages >= 0 && data.processedPages <= 5000 &&
+        data.totalChunks is int && data.totalChunks >= 0 && data.totalChunks <= 50000 &&
+        (!('failedPagesCount' in data) || (data.failedPagesCount is int && data.failedPagesCount >= 0 && data.failedPagesCount <= 5000)) &&
+        (!('failedPages' in data) || (
+          data.failedPages is list && data.failedPages.size() <= 50 &&
+          (data.failedPages.size() == 0 || data.failedPages[0] is int)
+        )) &&
+        data.status is string && data.status in ['processing', 'ready', 'partial', 'failed'] &&
+        isOptString(data, 'errorMessage', 500) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidChunk(data, uid, documentId) {
+      return data.keys().hasAll(['ownerId', 'documentId', 'documentName', 'pageNumber', 'content', 'searchKeywords', 'createdAt']) &&
+        data.keys().hasOnly([
+          'ownerId', 'documentId', 'documentName', 'vehicleModel',
+          'vehicleVariant', 'manualVersion', 'pageNumber', 'sectionTitle',
+          'content', 'searchKeywords', 'createdAt'
+        ]) &&
+        data.ownerId is string && data.ownerId == uid && data.ownerId == request.auth.uid &&
+        data.documentId is string && data.documentId == documentId &&
+        data.documentName is string && data.documentName.size() >= 1 && data.documentName.size() <= 200 &&
+        isOptString(data, 'vehicleModel', 120) &&
+        isOptString(data, 'vehicleVariant', 120) &&
+        isOptString(data, 'manualVersion', 60) &&
+        data.pageNumber is int && data.pageNumber >= 1 && data.pageNumber <= 5000 &&
+        isOptString(data, 'sectionTitle', 200) &&
+        data.content is string && data.content.size() >= 1 && data.content.size() <= 4500 &&
+        data.searchKeywords is list && data.searchKeywords.size() <= 50 &&
+        (data.searchKeywords.size() == 0 || data.searchKeywords[0] is string) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidIndexShard(data, uid, documentId) {
+      return data.keys().hasAll(['ownerId', 'documentId', 'shardNumber', 'entries', 'createdAt']) &&
+        data.keys().hasOnly(['ownerId', 'documentId', 'shardNumber', 'entries', 'createdAt']) &&
+        data.ownerId is string && data.ownerId == uid && data.ownerId == request.auth.uid &&
+        data.documentId is string && data.documentId == documentId &&
+        data.shardNumber is int && data.shardNumber >= 0 && data.shardNumber <= 1000 &&
+        data.entries is list && data.entries.size() <= 120 &&
+        (data.entries.size() == 0 || data.entries[0] is map) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidPreferences(data, uid) {
+      return data.keys().hasAll(['ownerId', 'autoReadResponse', 'speechRate', 'backgroundAnimation', 'evoAnimation', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'autoReadResponse', 'speechRate', 'voiceName', 'backgroundAnimation', 'evoAnimation', 'updatedAt']) &&
+        data.ownerId is string && data.ownerId == uid && data.ownerId == request.auth.uid &&
+        data.autoReadResponse is bool &&
+        data.speechRate is number && data.speechRate >= 0.5 && data.speechRate <= 2.0 &&
+        isOptString(data, 'voiceName', 120) &&
+        data.backgroundAnimation is bool &&
+        data.evoAnimation is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUsage(data, uid, dateId) {
+      return data.keys().hasAll(['ownerId', 'dateId', 'count', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'dateId', 'count', 'updatedAt']) &&
+        data.ownerId is string && data.ownerId == uid && data.ownerId == request.auth.uid &&
+        data.dateId is string && data.dateId == dateId && data.dateId.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.count is int && data.count >= 0 && data.count <= 1000 &&
+        data.updatedAt is timestamp;
+    }
+
+    // ---------------------------------------------------------
+    // Collection Rules
+    // ---------------------------------------------------------
+    match /test/connection {
+      allow get: if isSignedIn();
+    }
+
+    match /users/{uid} {
+      allow get: if isOwner(uid) && isValidId(uid);
+      allow create: if isOwner(uid) && isValidId(uid) &&
+        isValidUserProfile(incoming(), uid) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isOwner(uid) && isValidId(uid) &&
+        isValidUserProfile(incoming(), uid) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'photoURL', 'updatedAt']);
+      allow delete: if false;
+
+      // Vehicles
+      match /vehicles/{vehicleId} {
+        allow get: if isOwner(uid) && isValidId(vehicleId);
+        allow list: if isOwner(uid) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(uid) && isValidId(vehicleId) &&
+          isValidVehicle(incoming(), uid) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isOwner(uid) && isValidId(vehicleId) &&
+          isValidVehicle(incoming(), uid) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'nickname', 'brand', 'model', 'variant', 'modelYear',
+            'color', 'deliveryDate', 'batteryCapacityKwh', 'batteryType',
+            'acChargePowerKw', 'dcChargePowerKw', 'standardRangeKm',
+            'latestOdometerKm', 'warrantyInfo', 'serviceCenterPhone',
+            'emergencyPhone', 'notes', 'isPrimary', 'updatedAt'
+          ]);
+        allow delete: if isOwner(uid) && isValidId(vehicleId);
+      }
+
+      // Conversations
+      match /conversations/{conversationId} {
+        allow get: if isOwner(uid) && isValidId(conversationId);
+        allow list: if isOwner(uid) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(uid) && isValidId(conversationId) &&
+          isValidConversation(incoming(), uid) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isOwner(uid) && isValidId(conversationId) &&
+          isValidConversation(incoming(), uid) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'vehicleId', 'lastMessagePreview', 'messageCount', 'updatedAt']);
+        allow delete: if isOwner(uid) && isValidId(conversationId);
+
+        // Messages Subcollection
+        match /messages/{messageId} {
+          allow get: if isOwner(uid) && isValidId(conversationId) && isValidId(messageId);
+          allow list: if isOwner(uid) && resource.data.ownerId == request.auth.uid;
+          allow create: if isOwner(uid) && isValidId(conversationId) && isValidId(messageId) &&
+            isValidMessage(incoming(), uid, conversationId) &&
+            incoming().createdAt == request.time &&
+            exists(/databases/$(database)/documents/users/$(uid)/conversations/$(conversationId));
+          allow update: if false;
+          allow delete: if isOwner(uid) && isValidId(conversationId) && isValidId(messageId);
+        }
+      }
+
+      // Knowledge Base Documents
+      match /documents/{documentId} {
+        allow get: if isOwner(uid) && isValidId(documentId);
+        allow list: if isOwner(uid) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(uid) && isValidId(documentId) &&
+          isValidDocument(incoming(), uid) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isOwner(uid) && isValidId(documentId) &&
+          isValidDocument(incoming(), uid) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            (existing().status in ['processing', 'partial', 'failed'] && incoming().diff(existing()).affectedKeys().hasOnly([
+              'processedPages', 'totalChunks', 'failedPagesCount', 'failedPages', 'status', 'errorMessage', 'updatedAt'
+            ])) ||
+            (incoming().diff(existing()).affectedKeys().hasOnly([
+              'documentName', 'vehicleModel', 'vehicleVariant', 'manualVersion', 'updatedAt'
+            ])) ||
+            (incoming().diff(existing()).affectedKeys().hasOnly([
+              'totalChunks', 'failedPagesCount', 'failedPages', 'status', 'errorMessage', 'updatedAt'
+            ]))
+          );
+        allow delete: if isOwner(uid) && isValidId(documentId);
+
+        // Document Chunks Subcollection
+        match /chunks/{chunkId} {
+          allow get: if isOwner(uid) && isValidId(documentId) && isValidId(chunkId);
+          allow list: if isOwner(uid) && resource.data.ownerId == request.auth.uid;
+          allow create: if isOwner(uid) && isValidId(documentId) && isValidId(chunkId) &&
+            isValidChunk(incoming(), uid, documentId) &&
+            incoming().createdAt == request.time &&
+            exists(/databases/$(database)/documents/users/$(uid)/documents/$(documentId));
+          allow update: if false;
+          allow delete: if isOwner(uid) && isValidId(documentId) && isValidId(chunkId);
+        }
+
+        // Document Search Index Shards
+        match /indexes/{shardId} {
+          allow get: if isOwner(uid) && isValidId(documentId) && isValidId(shardId);
+          allow list: if isOwner(uid) && resource.data.ownerId == request.auth.uid;
+          allow create: if isOwner(uid) && isValidId(documentId) && isValidId(shardId) &&
+            isValidIndexShard(incoming(), uid, documentId) &&
+            incoming().createdAt == request.time &&
+            exists(/databases/$(database)/documents/users/$(uid)/documents/$(documentId));
+          allow update: if false;
+          allow delete: if isOwner(uid) && isValidId(documentId) && isValidId(shardId);
+        }
+      }
+
+      // Settings Preferences
+      match /settings/{settingId} {
+        allow get: if isOwner(uid) && settingId == 'preferences';
+        allow create: if isOwner(uid) && settingId == 'preferences' &&
+          isValidPreferences(incoming(), uid) &&
+          incoming().updatedAt == request.time;
+        allow update: if isOwner(uid) && settingId == 'preferences' &&
+          isValidPreferences(incoming(), uid) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'autoReadResponse', 'speechRate', 'voiceName', 'backgroundAnimation', 'evoAnimation', 'updatedAt'
+          ]);
+        allow delete: if false;
+      }
+
+      // Usage Logs
+      match /usage/{dateId} {
+        allow get: if isOwner(uid) && isValidId(dateId);
+        allow list: if isOwner(uid) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(uid) && isValidId(dateId) &&
+          isValidUsage(incoming(), uid, dateId) &&
+          incoming().updatedAt == request.time;
+        allow update: if isOwner(uid) && isValidId(dateId) &&
+          isValidUsage(incoming(), uid, dateId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().dateId == existing().dateId &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['count', 'updatedAt']);
+        allow delete: if false;
+      }
+    }
+  }
+}

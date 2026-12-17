@@ -1,0 +1,198 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated owner profile metadata stored under users/{uid}.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 254 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "photoURL": { "type": "string", "maxLength": 512 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt", "updatedAt"]
+    },
+    "VehicleProfile": {
+      "title": "VehicleProfile",
+      "description": "Owner electric vehicle specification and emergency contact profile.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "nickname": { "type": "string", "maxLength": 80 },
+        "brand": { "type": "string", "maxLength": 80 },
+        "model": { "type": "string", "maxLength": 100 },
+        "variant": { "type": "string", "maxLength": 100 },
+        "modelYear": { "type": "string", "maxLength": 16 },
+        "color": { "type": "string", "maxLength": 50 },
+        "deliveryDate": { "type": "string", "maxLength": 32 },
+        "batteryCapacityKwh": { "type": "string", "maxLength": 32 },
+        "batteryType": { "type": "string", "maxLength": 60 },
+        "acChargePowerKw": { "type": "string", "maxLength": 32 },
+        "dcChargePowerKw": { "type": "string", "maxLength": 32 },
+        "standardRangeKm": { "type": "string", "maxLength": 32 },
+        "latestOdometerKm": { "type": "string", "maxLength": 32 },
+        "warrantyInfo": { "type": "string", "maxLength": 400 },
+        "serviceCenterPhone": { "type": "string", "maxLength": 40 },
+        "emergencyPhone": { "type": "string", "maxLength": 40 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "isPrimary": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "brand", "model", "createdAt", "updatedAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Chat thread metadata owned by a user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "vehicleId": { "type": "string", "maxLength": 128 },
+        "lastMessagePreview": { "type": "string", "maxLength": 240 },
+        "messageCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "messageCount", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Individual chat message inside a conversation (never stores raw image blobs).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "conversationId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "role": { "type": "string", "enum": ["user", "assistant"] },
+        "content": { "type": "string", "minLength": 1, "maxLength": 16000 },
+        "hasImage": { "type": "boolean" },
+        "imageNote": { "type": "string", "maxLength": 200 },
+        "urgencyLevel": { "type": "string", "maxLength": 80 },
+        "sources": { "type": "array", "description": "Up to 8 verified manual citations." },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "conversationId", "role", "content", "createdAt"]
+    },
+    "ManualDocument": {
+      "title": "ManualDocument",
+      "description": "Imported vehicle manual PDF metadata (without storing the binary PDF).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "documentName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "vehicleModel": { "type": "string", "maxLength": 120 },
+        "vehicleVariant": { "type": "string", "maxLength": 120 },
+        "manualVersion": { "type": "string", "maxLength": 60 },
+        "totalPages": { "type": "integer" },
+        "processedPages": { "type": "integer" },
+        "totalChunks": { "type": "integer" },
+        "failedPagesCount": { "type": "integer" },
+        "failedPages": { "type": "array", "description": "Sample of page numbers where extraction failed (max 50)." },
+        "status": { "type": "string", "enum": ["processing", "ready", "partial", "failed"] },
+        "errorMessage": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "documentName", "totalPages", "processedPages", "totalChunks", "status", "createdAt", "updatedAt"]
+    },
+    "ManualChunk": {
+      "title": "ManualChunk",
+      "description": "Indexed searchable text chunk extracted from a specific manual page.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "documentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "documentName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "vehicleModel": { "type": "string", "maxLength": 120 },
+        "vehicleVariant": { "type": "string", "maxLength": 120 },
+        "manualVersion": { "type": "string", "maxLength": 60 },
+        "pageNumber": { "type": "integer" },
+        "sectionTitle": { "type": "string", "maxLength": 200 },
+        "content": { "type": "string", "minLength": 1, "maxLength": 4500 },
+        "searchKeywords": { "type": "array", "description": "Normalized Thai/English tokens for RAG lookup (max 50)." },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "documentId", "documentName", "pageNumber", "content", "searchKeywords", "createdAt"]
+    },
+    "ManualIndexShard": {
+      "title": "ManualIndexShard",
+      "description": "Compact inverted keyword index shard for quota-efficient RAG lookup.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "documentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "shardNumber": { "type": "integer" },
+        "entries": { "type": "array", "description": "Up to 120 keyword-to-chunkRef entries." },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "documentId", "shardNumber", "entries", "createdAt"]
+    },
+    "UserPreferences": {
+      "title": "UserPreferences",
+      "description": "Voice, animation, and UI preferences for the owner.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "autoReadResponse": { "type": "boolean" },
+        "speechRate": { "type": "number" },
+        "voiceName": { "type": "string", "maxLength": 120 },
+        "backgroundAnimation": { "type": "boolean" },
+        "evoAnimation": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "autoReadResponse", "speechRate", "backgroundAnimation", "evoAnimation", "updatedAt"]
+    },
+    "UsageRecord": {
+      "title": "UsageRecord",
+      "description": "Daily AI request counter for free-tier awareness.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "dateId": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "maxLength": 10 },
+        "count": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "dateId", "count", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner profile document"
+    },
+    "/users/{uid}/vehicles/{vehicleId}": {
+      "schema": { "$ref": "#/entities/VehicleProfile" },
+      "description": "Owner EV vehicle profiles"
+    },
+    "/users/{uid}/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "Chat conversations"
+    },
+    "/users/{uid}/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Messages belonging to a conversation"
+    },
+    "/users/{uid}/documents/{documentId}": {
+      "schema": { "$ref": "#/entities/ManualDocument" },
+      "description": "Imported PDF manual metadata"
+    },
+    "/users/{uid}/documents/{documentId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/ManualChunk" },
+      "description": "Searchable manual chunks"
+    },
+    "/users/{uid}/documents/{documentId}/indexes/{shardId}": {
+      "schema": { "$ref": "#/entities/ManualIndexShard" },
+      "description": "Compact inverted search index shards for manual RAG"
+    },
+    "/users/{uid}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/UserPreferences" },
+      "description": "User application preferences (preferences doc)"
+    },
+    "/users/{uid}/usage/{dateId}": {
+      "schema": { "$ref": "#/entities/UsageRecord" },
+      "description": "Daily AI request usage log"
+    }
+  }
+}

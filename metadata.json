@@ -1,0 +1,6 @@
+{
+  "name": "My EV Assistant",
+  "description": "EVO — Your Intelligent EV Companion ผู้ช่วยอัจฉริยะส่วนตัวสำหรับเจ้าของรถยนต์ไฟฟ้า",
+  "requestFramePermissions": ["microphone", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

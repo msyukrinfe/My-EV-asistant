@@ -1,0 +1,235 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --bg-canvas: #020617;
+    --bg-navy: #050B28;
+    --bg-electric: #0B2474;
+    --accent-cyan: #00E5FF;
+    --text-ice: #F1F6FF;
+    --status-success: #22C55E;
+    --status-warning: #F59E0B;
+    --status-danger: #EF4444;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    background-color: var(--bg-canvas);
+    color: var(--text-ice);
+    font-family: 'Noto Sans Thai', 'Outfit', system-ui, -apple-system, sans-serif;
+    overflow-x: hidden;
+  }
+
+  .font-display {
+    font-family: 'Outfit', 'Noto Sans Thai', system-ui, sans-serif;
+  }
+
+  .font-mono-tech {
+    font-family: 'JetBrains Mono', monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Safe area helpers for iOS / Android standalone PWA */
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+/* Subtle custom scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: rgba(5, 11, 40, 0.4);
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(0, 229, 255, 0.22);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 229, 255, 0.4);
+}
+
+/* EVO Character & Command Center Animations (Compositor-only: transform & opacity) */
+@keyframes evo-breathe {
+  0%, 100% {
+    transform: translateY(0px) scale(1);
+    opacity: 0.92;
+  }
+  50% {
+    transform: translateY(-2px) scale(1.015);
+    opacity: 1;
+  }
+}
+
+@keyframes evo-ring-spin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes evo-ring-spin-reverse {
+  0% {
+    transform: rotate(360deg);
+  }
+  100% {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes evo-pulse-glow {
+  0%, 100% {
+    transform: scale(0.96);
+    opacity: 0.45;
+  }
+  50% {
+    transform: scale(1.06);
+    opacity: 0.85;
+  }
+}
+
+@keyframes evo-wave-bar {
+  0%, 100% {
+    transform: scaleY(0.32);
+    opacity: 0.55;
+  }
+  50% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+@keyframes neural-drift {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+    opacity: 0.35;
+  }
+  50% {
+    transform: translate3d(0, -10px, 0);
+    opacity: 0.55;
+  }
+}
+
+.animate-evo-breathe {
+  animation: evo-breathe 4.2s ease-in-out infinite;
+}
+
+.animate-evo-ring {
+  animation: evo-ring-spin 6s linear infinite;
+}
+
+.animate-evo-ring-reverse {
+  animation: evo-ring-spin-reverse 9s linear infinite;
+}
+
+.animate-evo-glow {
+  animation: evo-pulse-glow 2.4s ease-in-out infinite;
+}
+
+.animate-evo-wave {
+  animation: evo-wave-bar 0.75s ease-in-out infinite;
+  transform-origin: center;
+}
+
+.animate-neural-drift {
+  animation: neural-drift 12s ease-in-out infinite;
+}
+
+/* Respect user motion preferences & app toggle */
+@media (prefers-reduced-motion: reduce) {
+  .animate-evo-breathe,
+  .animate-evo-ring,
+  .animate-evo-ring-reverse,
+  .animate-evo-glow,
+  .animate-evo-wave,
+  .animate-neural-drift {
+    animation: none !important;
+  }
+}
+
+.disable-evo-anim .animate-evo-breathe,
+.disable-evo-anim .animate-evo-ring,
+.disable-evo-anim .animate-evo-ring-reverse,
+.disable-evo-anim .animate-evo-glow,
+.disable-evo-anim .animate-evo-wave {
+  animation: none !important;
+}
+
+.disable-bg-anim .animate-neural-drift {
+  animation: none !important;
+}
+
+/* Markdown styling for EVO replies */
+.evo-markdown p {
+  margin-bottom: 0.65rem;
+  line-height: 1.7;
+}
+.evo-markdown p:last-child {
+  margin-bottom: 0;
+}
+.evo-markdown ul,
+.evo-markdown ol {
+  margin: 0.5rem 0 0.75rem 1.25rem;
+}
+.evo-markdown ul {
+  list-style-type: disc;
+}
+.evo-markdown ol {
+  list-style-type: decimal;
+}
+.evo-markdown li {
+  margin-bottom: 0.3rem;
+  line-height: 1.65;
+}
+.evo-markdown strong {
+  color: #F1F6FF;
+  font-weight: 600;
+}
+.evo-markdown h1,
+.evo-markdown h2,
+.evo-markdown h3 {
+  color: #00E5FF;
+  font-weight: 600;
+  margin-top: 0.85rem;
+  margin-bottom: 0.4rem;
+}
+.evo-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.75rem 0;
+  font-size: 0.85rem;
+  display: block;
+  overflow-x: auto;
+}
+.evo-markdown th,
+.evo-markdown td {
+  border: 1px solid rgba(0, 229, 255, 0.18);
+  padding: 0.45rem 0.65rem;
+  text-align: left;
+}
+.evo-markdown th {
+  background: rgba(11, 36, 116, 0.45);
+  color: #F1F6FF;
+  font-weight: 600;
+}
+.evo-markdown code {
+  background: rgba(11, 36, 116, 0.5);
+  padding: 0.1rem 0.35rem;
+  border-radius: 0.25rem;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.85em;
+}
