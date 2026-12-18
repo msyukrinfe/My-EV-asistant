@@ -166,11 +166,13 @@ export async function handleLiveSessionCreateRequest(
 
     const slot = await acquireLiveSessionSlot(owner.uid);
 
+    let createdInteractionId: string | undefined;
     try {
       const session = await createLiveVoiceSession({
         vehicle: safeVehicle,
         expiresAtMs: slot.expiresAtMs,
       });
+      createdInteractionId = session.interactionId;
 
       const updatedUsage = await activateLiveSessionSlot(
         owner.uid,
@@ -195,12 +197,19 @@ export async function handleLiveSessionCreateRequest(
       };
     } catch (err) {
       const isQuotaErr = err instanceof GeminiServiceError && err.statusCode === 429;
-      const releasedUsage = await releaseLiveSessionSlot(owner.uid, slot.reservationId, {
-        refundDaily: true,
-        markQuotaExhausted: isQuotaErr,
-      });
+      if (createdInteractionId) {
+        await cancelLiveVoiceInteraction(createdInteractionId).catch(() => {});
+      }
       const formatted = formatErrorResponse(err);
-      formatted.body.liveUsage = releasedUsage;
+      // A create attempt can consume upstream quota even when token issuance fails.
+      // Count attempts; don't refund failed requests and retry around provider limits.
+      try {
+        formatted.body.liveUsage = await releaseLiveSessionSlot(owner.uid, slot.reservationId, {
+          markQuotaExhausted: isQuotaErr,
+        });
+      } catch {
+        // Preserve the original safe error if Firestore is unavailable.
+      }
       return formatted;
     }
   } catch (err) {
@@ -286,11 +295,18 @@ export async function handleLiveEndRequest(
       body && typeof body === 'object' ? (body as Record<string, unknown>) : {};
     const interactionId = sanitizeString(payload.interactionId, 256);
 
-    if (interactionId) {
-      await cancelLiveVoiceInteraction(interactionId);
+    const snapshot = await getLiveQuotaSnapshot(owner.uid);
+    if (!snapshot.activeSessionId) return { status: 200, body: { ok: true, liveUsage: snapshot } };
+    if (interactionId && snapshot.activeSessionId !== interactionId) {
+      return { status: 403, body: { ok: false, code: 'INVALID_LIVE_SESSION', message: 'ไม่พบสิทธิ์ปิดเซสชันนี้' } };
     }
-
-    const liveUsage = await releaseLiveSessionSlot(owner.uid, interactionId || undefined);
+    // A reservation may still be waiting for the Gemini create response. Let that
+    // request finish or expire rather than clear its lock prematurely.
+    if (/^live_[0-9a-f-]{36}$/.test(snapshot.activeSessionId)) {
+      return { status: 409, body: { ok: false, code: 'LIVE_SESSION_PENDING', message: 'กำลังสร้างเซสชัน กรุณารอให้คำขอก่อนหน้าเสร็จสิ้น' } };
+    }
+    await cancelLiveVoiceInteraction(snapshot.activeSessionId);
+    const liveUsage = await releaseLiveSessionSlot(owner.uid, snapshot.activeSessionId);
     return {
       status: 200,
       body: {

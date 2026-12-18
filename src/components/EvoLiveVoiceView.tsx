@@ -445,7 +445,7 @@ export const EvoLiveVoiceView: React.FC<EvoLiveVoiceViewProps> = ({
       ? 'WebRTC Full-duplex'
       : transportMode === 'websocket'
       ? 'WebSocket PCM'
-      : 'พร้อมเชื่อมต่อ';
+      : liveState === 'error' ? 'เชื่อมต่อไม่สำเร็จ' : liveState === 'connecting' ? 'กำลังเชื่อมต่อ' : 'พร้อมเชื่อมต่อ';
 
   const vehicleText = activeVehicle
     ? `${activeVehicle.brand} ${activeVehicle.model}${activeVehicle.variant ? ` ${activeVehicle.variant}` : ''}`
@@ -587,6 +587,9 @@ export const EvoLiveVoiceView: React.FC<EvoLiveVoiceViewProps> = ({
                 ? errorMessage
                 : meta.subtitle}
             </p>
+            {errorCode && (liveState === 'error' || liveState === 'disconnected') && (
+              <p className="mt-1 font-mono text-[11px] text-[#F1F6FF]/55">{errorCode}</p>
+            )}
             <div className="mt-2 inline-flex items-center gap-1.5 text-[11px] text-[#F1F6FF]/55">
               <ShieldCheck className="h-3.5 w-3.5 text-[#00E5FF]" />
               <span>Free Tier · Ephemeral Auth · ไม่บันทึกไฟล์เสียงดิบ</span>

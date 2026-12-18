@@ -135,7 +135,7 @@ export function useEvoLiveVoice({
     typeof window !== 'undefined' &&
     Boolean(navigator.mediaDevices?.getUserMedia) &&
     Boolean(window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext) &&
-    (typeof RTCPeerConnection !== 'undefined' || typeof WebSocket !== 'undefined');
+    typeof RTCPeerConnection !== 'undefined';
 
   // Mutable refs for live teardown and real-time event loop
   const activeInteractionIdRef = useRef<string | null>(null);
@@ -153,6 +153,8 @@ export function useEvoLiveVoice({
 
   const isMutedRef = useRef(false);
   const stoppingRef = useRef(false);
+  const startingRef = useRef(false);
+  const startGenerationRef = useRef(0);
   const rafIdRef = useRef<number | null>(null);
   const durationTimerRef = useRef<number | null>(null);
   const maxTimeoutRef = useRef<number | null>(null);
@@ -235,8 +237,13 @@ export function useEvoLiveVoice({
 
   const cleanupResources = useCallback(
     async (options?: { notifyServer?: boolean; keepalive?: boolean; targetState?: EvoLiveState }) => {
-      if (stoppingRef.current && !options?.keepalive) return;
+      if (stoppingRef.current) return;
       stoppingRef.current = true;
+      startGenerationRef.current += 1;
+      const interactionId = activeInteractionIdRef.current;
+      activeInteractionIdRef.current = null;
+      const conn = connRef.current;
+      connRef.current = null;
 
       if (rafIdRef.current !== null) {
         cancelAnimationFrame(rafIdRef.current);
@@ -260,15 +267,6 @@ export function useEvoLiveVoice({
           // Ignore disconnect errors
         }
         workletNodeRef.current = null;
-      }
-
-      if (connRef.current) {
-        try {
-          await connRef.current.complete();
-        } catch {
-          // Ignore completion errors during teardown
-        }
-        connRef.current = null;
       }
 
       if (webrtcTransportRef.current) {
@@ -315,8 +313,20 @@ export function useEvoLiveVoice({
         audioCtxRef.current = null;
       }
 
-      const interactionId = activeInteractionIdRef.current;
-      activeInteractionIdRef.current = null;
+      // Stop local media immediately; never wait indefinitely for Gemini.
+      if (conn) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([conn.complete(), new Promise<void>(resolve => {
+            timer = setTimeout(resolve, 1000);
+          })]);
+        } catch {
+          // best effort; server will also cancel
+        } finally {
+          if (timer) clearTimeout(timer);
+          try { conn.detach(); } catch { /* ignore */ }
+        }
+      }
 
       if (options?.notifyServer && interactionId) {
         const updated = await endLiveSessionApi(interactionId, {
@@ -737,7 +747,7 @@ export function useEvoLiveVoice({
               setErrorMessage(
                 isQuota
                   ? 'โควตา Gemini Live Free Tier เต็มหรือถูกจำกัดชั่วคราว กรุณาสลับไปใช้โหมดเสียงหรือแชทเดิมครับ'
-                  : rawMsg
+                  : 'Gemini แจ้งข้อผิดพลาดระหว่างการสนทนา กรุณาลองใหม่หรือตรวจสอบโควตาและสถานะบริการ'
               );
               if (isQuota) setQuotaBlocked(true);
               await cleanupResources({
@@ -766,10 +776,7 @@ export function useEvoLiveVoice({
         }
       } catch (loopErr) {
         if (activeInteractionIdRef.current !== interactionId) return;
-        const msg =
-          loopErr instanceof Error
-            ? loopErr.message
-            : 'การเชื่อมต่อเสียงแบบ Real-time ขาดหาย';
+        const msg = 'การเชื่อมต่อเสียงแบบ Real-time ขาดหาย กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่';
         setErrorCode('LIVE_CONNECTION_LOST');
         setErrorMessage(msg);
         await cleanupResources({
@@ -789,7 +796,7 @@ export function useEvoLiveVoice({
   );
 
   const startSession = useCallback(async () => {
-    if (liveState === 'connecting' || activeInteractionIdRef.current) return;
+    if (startingRef.current || stoppingRef.current || liveState === 'connecting' || activeInteractionIdRef.current) return;
 
     if (!isOnline) {
       setErrorCode('OFFLINE');
@@ -827,6 +834,9 @@ export function useEvoLiveVoice({
     isMutedRef.current = false;
     setLiveState('connecting');
 
+    startingRef.current = true;
+    const generation = ++startGenerationRef.current;
+    const isCurrent = () => generation === startGenerationRef.current;
     let localStream: MediaStream | null = null;
     let audioCtx: AudioContext | null = null;
 
@@ -864,16 +874,18 @@ export function useEvoLiveVoice({
         );
       }
 
+      if (!isCurrent()) { localStream.getTracks().forEach(track => track.stop()); return; }
       mediaStreamRef.current = localStream;
 
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       audioCtx = new AudioCtx();
+      audioCtxRef.current = audioCtx;
       if (audioCtx.state === 'suspended') {
         await audioCtx.resume();
       }
-      audioCtxRef.current = audioCtx;
+      if (!isCurrent()) return;
 
       const micSource = audioCtx.createMediaStreamSource(localStream);
       const micAnalyser = audioCtx.createAnalyser();
@@ -884,6 +896,7 @@ export function useEvoLiveVoice({
 
       // 2. Request server-minted Ephemeral Token & enforce Free Tier quota
       const bootstrap = await createLiveSessionApi(activeVehicle);
+      if (!isCurrent()) { await endLiveSessionApi(bootstrap.interactionId); return; }
       activeInteractionIdRef.current = bootstrap.interactionId;
       setLiveModel(bootstrap.model);
       setMaxSessionSeconds(bootstrap.maxSessionSeconds);
@@ -897,66 +910,27 @@ export function useEvoLiveVoice({
         apiVersion: 'v1beta',
       });
 
-      let connectedMode: 'webrtc' | 'websocket' = 'webrtc';
-      let activeConnection:
-        | InteractionWebRTCConnection
-        | InteractionWebSocketConnection
-        | null = null;
-
-      if (typeof RTCPeerConnection !== 'undefined') {
-        try {
-          const audioEl = document.createElement('audio');
-          audioEl.autoplay = true;
-          audioEl.setAttribute('playsinline', 'true');
-          audioEl.style.display = 'none';
-          document.body.appendChild(audioEl);
-          audioElemRef.current = audioEl;
-
-          const transport = new WebRTCTransportClass({
-            mediaStream: localStream,
-            audioElement: audioEl,
-          });
-          webrtcTransportRef.current = transport;
-
-          activeConnection = await clientAi.interactions.connect(
-            bootstrap.interactionId,
-            {
-              transport,
-              api_version: 'v1beta',
-            }
-          );
-          connectedMode = 'webrtc';
-        } catch {
-          // Clean partial WebRTC artifacts before falling back to WebSocket
-          if (audioElemRef.current) {
-            audioElemRef.current.srcObject = null;
-            audioElemRef.current.remove();
-            audioElemRef.current = null;
-          }
-          webrtcTransportRef.current = null;
-
-          const wsConn = await clientAi.interactions.connect(
-            bootstrap.interactionId,
-            {
-              transport: 'websocket',
-              api_version: 'v1beta',
-            }
-          );
-          await attachWebSocketAudioPipeline(audioCtx, micSource, wsConn);
-          activeConnection = wsConn;
-          connectedMode = 'websocket';
-        }
-      } else {
-        const wsConn = await clientAi.interactions.connect(
-          bootstrap.interactionId,
-          {
-            transport: 'websocket',
-            api_version: 'v1beta',
-          }
-        );
-        await attachWebSocketAudioPipeline(audioCtx, micSource, wsConn);
-        activeConnection = wsConn;
-        connectedMode = 'websocket';
+      if (!isCurrent()) return;
+      // WebRTC is the supported path on modern mobile browsers. Do not retry
+      // automatically on another transport after an upstream failure.
+      const connectedMode = 'webrtc' as const;
+      const audioEl = document.createElement('audio');
+      audioEl.autoplay = true;
+      audioEl.setAttribute('playsinline', 'true');
+      audioEl.style.display = 'none';
+      document.body.appendChild(audioEl);
+      audioElemRef.current = audioEl;
+      const transport = new WebRTCTransportClass({
+        mediaStream: localStream,
+        audioElement: audioEl,
+      });
+      webrtcTransportRef.current = transport;
+      const activeConnection = await clientAi.interactions.connect(
+        bootstrap.interactionId, { transport, api_version: 'v1beta' }
+      );
+      if (!isCurrent()) {
+        try { activeConnection.detach(); } catch { /* already closed */ }
+        return;
       }
 
       connRef.current = activeConnection;
@@ -975,11 +949,12 @@ export function useEvoLiveVoice({
           `สิ้นสุดเซสชันอัตโนมัติเมื่อครบ ${Math.round(bootstrap.maxSessionSeconds / 60)} นาที เพื่อประหยัดโควตา Free Tier`
         );
         void cleanupResources({ notifyServer: true, targetState: 'disconnected' });
-      }, bootstrap.maxSessionSeconds * 1000);
+      }, Math.max(0, bootstrap.expiresAtMs - Date.now()));
 
       // 5. Run live receive loop (non-blocking relative to startSession return)
       void runEventLoop(activeConnection, bootstrap.interactionId, connectedMode);
     } catch (err) {
+      if (!isCurrent()) return;
       if (err instanceof ApiClientError) {
         if (err.liveUsage) {
           setLiveUsage(err.liveUsage);
@@ -993,20 +968,17 @@ export function useEvoLiveVoice({
         setErrorMessage(err.message);
       } else {
         setErrorCode('LIVE_START_FAILED');
-        setErrorMessage(
-          err instanceof Error
-            ? err.message
-            : 'ไม่สามารถเชื่อมต่อ EVO Live Voice ได้ กรุณาลองใหม่หรือใช้โหมดแชทปกติ'
-        );
+        setErrorMessage('ไม่สามารถเชื่อมต่อ EVO Live Voice ผ่าน WebRTC ได้ กรุณาตรวจสอบอินเทอร์เน็ต โควตา และโมเดล Live หรือใช้โหมดแชทปกติ');
       }
       await cleanupResources({
         notifyServer: Boolean(activeInteractionIdRef.current),
         targetState: 'error',
       });
+    } finally {
+      startingRef.current = false;
     }
   }, [
     activeVehicle,
-    attachWebSocketAudioPipeline,
     cleanupResources,
     isOnline,
     isSupportedBrowser,
@@ -1048,10 +1020,14 @@ export function useEvoLiveVoice({
 
   const resetStaleSession = useCallback(async () => {
     const updated = await endLiveSessionApi('');
-    if (updated) {
-      setLiveUsage(updated);
-      onLiveUsageChange?.(updated);
+    if (!updated) {
+      setErrorCode('LIVE_RESET_FAILED');
+      setErrorMessage('ไม่สามารถปิดเซสชันก่อนหน้าได้ กรุณารอสักครู่แล้วตรวจสอบใหม่');
+      setLiveState('error');
+      return;
     }
+    setLiveUsage(updated);
+    onLiveUsageChange?.(updated);
     setErrorMessage(null);
     setErrorCode(null);
     setLiveState('disconnected');
@@ -1060,7 +1036,7 @@ export function useEvoLiveVoice({
   // Ensure mic & Gemini Live session always tear down on unmount or page leave
   useEffect(() => {
     const handlePageHide = () => {
-      if (activeInteractionIdRef.current) {
+      if (activeInteractionIdRef.current || startingRef.current || mediaStreamRef.current) {
         void cleanupResources({ notifyServer: true, keepalive: true });
       }
     };
@@ -1069,7 +1045,7 @@ export function useEvoLiveVoice({
     return () => {
       window.removeEventListener('pagehide', handlePageHide);
       window.removeEventListener('beforeunload', handlePageHide);
-      if (activeInteractionIdRef.current || mediaStreamRef.current) {
+      if (activeInteractionIdRef.current || startingRef.current || mediaStreamRef.current) {
         void cleanupResources({ notifyServer: true, keepalive: true });
       }
     };

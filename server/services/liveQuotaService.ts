@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { FieldValue } from 'firebase-admin/firestore';
 import { getServerConfig } from '../config/env.ts';
 import { getAdminFirestoreIfAvailable } from './authService.ts';
+import { GeminiServiceError } from './geminiService.ts';
 
 export interface LiveQuotaSnapshot {
   dateId: string;
@@ -46,6 +47,29 @@ interface MemoryLiveState {
 }
 
 const memoryLiveByUid = new Map<string, MemoryLiveState>();
+
+function quotaStorageUnavailable(): GeminiServiceError {
+  return new GeminiServiceError(
+    503, 'LIVE_QUOTA_STORAGE_UNAVAILABLE',
+    'ระบบควบคุมโควตา Live Voice ไม่สามารถเชื่อมต่อ Firestore ได้ โปรดตรวจสอบ Firebase Admin, Project ID และ Database ID ก่อนใช้งาน'
+  );
+}
+
+function getLiveQuotaDatabase() {
+  try {
+    const cfg = getServerConfig();
+    const adminDb = getAdminFirestoreIfAvailable();
+    // Memory mode is only suitable for a single local development process.
+    if (!adminDb && (process.env.VERCEL === '1' || process.env.NODE_ENV === 'production' ||
+      cfg.firebaseClientEmail || cfg.firebasePrivateKey)) {
+      throw quotaStorageUnavailable();
+    }
+    return adminDb;
+  } catch {
+    throw quotaStorageUnavailable();
+  }
+}
+
 
 function getTodayDateId(): string {
   // UTC+7 (Asia/Bangkok) for Thai owner daily quota clarity
@@ -94,7 +118,7 @@ export async function getLiveQuotaSnapshot(uid: string): Promise<LiveQuotaSnapsh
   const cfg = getServerConfig();
   const dateId = getTodayDateId();
   const now = Date.now();
-  const adminDb = getAdminFirestoreIfAvailable();
+  const adminDb = getLiveQuotaDatabase();
 
   if (adminDb) {
     try {
@@ -132,7 +156,7 @@ export async function getLiveQuotaSnapshot(uid: string): Promise<LiveQuotaSnapsh
         persistentAcrossInstances: true,
       };
     } catch {
-      // Fall back to process memory if Firestore Admin read fails
+      throw quotaStorageUnavailable();
     }
   }
 
@@ -151,7 +175,7 @@ export async function acquireLiveSessionSlot(uid: string): Promise<{
   const now = Date.now();
   const reservationId = `live_${crypto.randomUUID()}`;
   const expiresAtMs = now + cfg.maxLiveSessionSeconds * 1000;
-  const adminDb = getAdminFirestoreIfAvailable();
+  const adminDb = getLiveQuotaDatabase();
 
   if (adminDb) {
     try {
@@ -260,7 +284,7 @@ export async function acquireLiveSessionSlot(uid: string): Promise<{
       return { reservationId, startedAtMs: now, expiresAtMs, snapshot };
     } catch (err) {
       if (err instanceof LiveQuotaError) throw err;
-      // Fall through to memory limiter if Admin Firestore is unavailable at runtime
+      throw quotaStorageUnavailable();
     }
   }
 
@@ -312,32 +336,32 @@ export async function activateLiveSessionSlot(
 ): Promise<LiveQuotaSnapshot> {
   const cfg = getServerConfig();
   const dateId = getTodayDateId();
-  const adminDb = getAdminFirestoreIfAvailable();
+  const adminDb = getLiveQuotaDatabase();
 
   if (adminDb) {
     try {
       const activeRef = adminDb.doc(`users/${uid}/liveState/active`);
-      await activeRef.set(
-        {
-          ownerId: uid,
-          active: true,
-          reservationId,
-          interactionId,
-          expiresAtMs,
-          updatedAt: FieldValue.serverTimestamp(),
-        },
-        { merge: true }
-      );
+      await adminDb.runTransaction(async (tx) => {
+        const doc = await tx.get(activeRef);
+        const slot = doc.data();
+        if (!slot?.active || slot.reservationId !== reservationId || Date.now() >= expiresAtMs) {
+          throw new GeminiServiceError(409, 'LIVE_SLOT_EXPIRED', 'สิทธิ์เริ่มเซสชันหมดอายุหรือไม่ตรงกับคำขอ');
+        }
+        tx.set(activeRef, { interactionId, expiresAtMs, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+      });
       return await getLiveQuotaSnapshot(uid);
-    } catch {
-      // Fallback to memory
+    } catch (err) {
+      if (err instanceof GeminiServiceError) throw err;
+      throw quotaStorageUnavailable();
     }
   }
 
   const state = getOrResetMemoryState(uid, dateId);
-  if (state.activeSession && state.activeSession.reservationId === reservationId) {
+  if (state.activeSession && state.activeSession.reservationId === reservationId && Date.now() < expiresAtMs) {
     state.activeSession.interactionId = interactionId;
     state.activeSession.expiresAtMs = expiresAtMs;
+  } else {
+    throw new GeminiServiceError(409, 'LIVE_SLOT_EXPIRED', 'สิทธิ์เริ่มเซสชันหมดอายุหรือไม่ตรงกับคำขอ');
   }
 
   return buildSnapshotFromMemory(state, cfg.maxLiveSessionsPerDay, cfg.maxLiveSessionSeconds);
@@ -350,7 +374,7 @@ export async function releaseLiveSessionSlot(
 ): Promise<LiveQuotaSnapshot> {
   const cfg = getServerConfig();
   const dateId = getTodayDateId();
-  const adminDb = getAdminFirestoreIfAvailable();
+  const adminDb = getLiveQuotaDatabase();
 
   if (adminDb) {
     try {
@@ -428,7 +452,7 @@ export async function releaseLiveSessionSlot(
 
       return snapshot;
     } catch {
-      // Fallback to memory
+      throw quotaStorageUnavailable();
     }
   }
 
@@ -469,12 +493,6 @@ export async function validateActiveLiveSession(
     if (snap.activeExpiresAt && now > snap.activeExpiresAt + 15_000) {
       return { valid: false, reason: 'เซสชัน EVO Live Voice หมดเวลาแล้ว' };
     }
-    return { valid: true };
-  }
-
-  // If running without Admin Firestore (serverless memory mode across cold starts),
-  // the caller has already passed Firebase ID Token + Owner Allowlist verification.
-  if (snap.storageMode === 'server-memory') {
     return { valid: true };
   }
 

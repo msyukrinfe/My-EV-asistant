@@ -50,35 +50,44 @@ function buildLiveEvoSystemInstruction(vehicle?: SafeVehicleContext): string {
   return `${EVO_SYSTEM_INSTRUCTION}\n\n${carSection}\n${voiceModeRules}`;
 }
 
-export function mapLiveGeminiError(error: unknown): GeminiServiceError {
+export function mapLiveGeminiError(error: unknown, stage: 'create' | 'token' | 'cancel' = 'create'): GeminiServiceError {
   const rawMessage = error instanceof Error ? error.message : String(error);
   const lower = rawMessage.toLowerCase();
+  const errorStatus = typeof error === 'object' && error !== null
+    ? Number((error as { status?: unknown; statusCode?: unknown }).status ?? (error as { statusCode?: unknown }).statusCode)
+    : NaN;
+  const stageLabel = stage === 'token' ? 'ออกโทเคนชั่วคราว' : stage === 'cancel' ? 'ปิดเซสชัน' : 'สร้างเซสชัน';
+  // Only log safe metadata. Do not include upstream error messages or request data.
+  console.warn('[EVO Live]', { stage, status: Number.isFinite(errorStatus) ? errorStatus : 'unknown' });
 
-  if (lower.includes('429') || lower.includes('resource_exhausted') || lower.includes('quota') || lower.includes('rate limit')) {
+  if (errorStatus === 429 || lower.includes('429') || lower.includes('resource_exhausted') || lower.includes('quota') || lower.includes('rate limit')) {
     return new GeminiServiceError(
       429,
       'LIVE_QUOTA_EXCEEDED',
       'โควตา Gemini Live Free Tier เต็มหรือถูกจำกัดชั่วคราวแล้ว กรุณาใช้โหมดถาม-ตอบปกติหรือเสียงแบบเดิมแทนชั่วคราว'
     );
   }
-  if (lower.includes('401') || lower.includes('403') || lower.includes('api_key_invalid') || lower.includes('permission_denied')) {
+  if (errorStatus === 401 || errorStatus === 403 || lower.includes('401') || lower.includes('403') || lower.includes('api_key_invalid') || lower.includes('permission_denied')) {
     return new GeminiServiceError(
       502,
       'GEMINI_AUTH_ERROR',
       'คีย์ Gemini API ไม่ถูกต้องหรือไม่มีสิทธิ์ใช้งาน Live Interactions API'
     );
   }
-  if (lower.includes('404') || lower.includes('not_found')) {
+  if (errorStatus === 404 || lower.includes('404') || lower.includes('not_found')) {
     return new GeminiServiceError(
       502,
       'LIVE_MODEL_UNAVAILABLE',
       `ไม่พบโมเดล Live Voice ที่กำหนด (${getServerConfig().geminiLiveModel})`
     );
   }
+  if (errorStatus === 400 || lower.includes('invalid_argument') || lower.includes('invalid argument')) {
+    return new GeminiServiceError(502, 'LIVE_INVALID_ARGUMENT', `Gemini ปฏิเสธพารามิเตอร์ขณะ${stageLabel} (HTTP 400) โปรดตรวจสอบโมเดลและ Live API schema`);
+  }
   return new GeminiServiceError(
     502,
     'LIVE_UPSTREAM_ERROR',
-    'ไม่สามารถเริ่มเซสชัน EVO Live Voice กับ Gemini ได้ในขณะนี้ กรุณาลองใหม่หรือใช้โหมดแชทปกติ'
+    `ไม่สามารถ${stageLabel} EVO Live Voice กับ Gemini ได้${Number.isFinite(errorStatus) ? ` (HTTP ${errorStatus})` : ''} กรุณาตรวจสอบการตั้งค่าหรือใช้โหมดแชทปกติ`
   );
 }
 
@@ -99,31 +108,22 @@ export async function createLiveVoiceSession(params: {
   const ai = new GoogleGenAI({
     apiKey: cfg.geminiApiKey,
     apiVersion: 'v1beta',
-    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
   });
 
   const systemInstruction = buildLiveEvoSystemInstruction(params.vehicle);
   const expireTimeIso = new Date(params.expiresAtMs).toISOString();
 
+  let createdId: string | undefined;
+  let stage: 'create' | 'token' = 'create';
   try {
     const interaction = await ai.interactions.create({
       model: cfg.geminiLiveModel,
       api_version: 'v1beta',
       store: false,
       system_instruction: systemInstruction,
-      response_format: {
-        type: 'audio',
-        mime_type: 'audio/l16',
-        sample_rate: 24000,
-      },
-      generation_config: {
-        audio_config: {
-          vad_mode: 'auto',
-        },
-        transcription_config: {
-          language_codes: ['th-TH', 'en-US'],
-        },
-      },
+      // Live Interactions negotiate native audio through their transport.
+      // Do not send response_format or undocumented transcription_config.
+      generation_config: { thinking_level: 'low' },
       tools: [
         {
           type: 'function',
@@ -153,16 +153,14 @@ export async function createLiveVoiceSession(params: {
       );
     }
 
+    createdId = interaction.id;
+    stage = 'token';
     const tokenResp = await ai.interactions.authTokens.create(interaction.id, {
       api_version: 'v1beta',
       expire_time: expireTimeIso,
     });
 
     if (!tokenResp?.auth_token) {
-      // Attempt cleanup of created interaction if ephemeral token minting failed
-      await ai.interactions
-        .cancel(interaction.id, { api_version: 'v1beta' })
-        .catch(() => {});
       throw new GeminiServiceError(
         502,
         'LIVE_TOKEN_FAILED',
@@ -179,8 +177,10 @@ export async function createLiveVoiceSession(params: {
       model: cfg.geminiLiveModel,
     };
   } catch (err) {
+    // Do not leave an upstream interaction open if token creation failed.
+    if (createdId) await ai.interactions.cancel(createdId, { api_version: 'v1beta' }).catch(() => {});
     if (err instanceof GeminiServiceError) throw err;
-    throw mapLiveGeminiError(err);
+    throw mapLiveGeminiError(err, stage);
   }
 }
 
@@ -191,7 +191,6 @@ export async function cancelLiveVoiceInteraction(interactionId: string): Promise
   const ai = new GoogleGenAI({
     apiKey: cfg.geminiApiKey,
     apiVersion: 'v1beta',
-    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
   });
 
   await ai.interactions

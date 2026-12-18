@@ -388,7 +388,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </p>
             )}
             <p className="font-mono-tech text-xs text-[#F1F6FF]/55">
-              เวอร์ชันแอป: 1.0.0
+              เวอร์ชันแอป: 1.1.0
             </p>
           </div>
         </SettingsSection>

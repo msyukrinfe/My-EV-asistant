@@ -1,3 +1,5 @@
+import { ApiClientError, readApiJson } from './apiResponse';
+export { ApiClientError } from './apiResponse';
 import { auth } from '../lib/firebase';
 import type {
   LiveQuotaSnapshot,
@@ -64,30 +66,6 @@ export interface LiveRagToolResponse {
   message: string;
 }
 
-export class ApiClientError extends Error {
-  public readonly status: number;
-  public readonly code: string;
-  public readonly retryAfterSeconds?: number;
-  public readonly usage?: UsageSnapshot;
-  public readonly liveUsage?: LiveQuotaSnapshot;
-
-  constructor(
-    status: number,
-    code: string,
-    message: string,
-    retryAfterSeconds?: number,
-    usage?: UsageSnapshot,
-    liveUsage?: LiveQuotaSnapshot
-  ) {
-    super(message);
-    this.status = status;
-    this.code = code;
-    this.retryAfterSeconds = retryAfterSeconds;
-    this.usage = usage;
-    this.liveUsage = liveUsage;
-  }
-}
-
 async function getBearerHeader(): Promise<Record<string, string>> {
   const user = auth.currentUser;
   if (!user) {
@@ -124,14 +102,14 @@ export async function fetchServerHealth(): Promise<ServerHealth> {
   if (!res.ok) {
     throw new Error('ไม่สามารถตรวจสอบสถานะเซิร์ฟเวอร์ได้');
   }
-  return (await res.json()) as ServerHealth;
+  return (await readApiJson(res)) as ServerHealth;
 }
 
 export async function fetchServerUsage(): Promise<UsageSnapshot | null> {
   try {
     const headers = await getBearerHeader();
     const res = await fetch('/api/usage', { headers });
-    const data = (await res.json()) as {
+    const data = (await readApiJson(res)) as {
       ok: boolean;
       usage?: UsageSnapshot;
       code?: string;
@@ -169,7 +147,7 @@ export async function askEvoApi(payload: AskEvoPayload): Promise<AskEvoSuccess> 
     }),
   });
 
-  const data = (await res.json()) as {
+  const data = (await readApiJson(res)) as {
     ok: boolean;
     reply?: string;
     model?: string;
@@ -204,7 +182,7 @@ export async function fetchLiveStatusApi(): Promise<{
 }> {
   const headers = await getBearerHeader();
   const res = await fetch('/api/live/status', { headers });
-  const data = (await res.json()) as {
+  const data = (await readApiJson(res)) as {
     ok: boolean;
     liveModel?: string;
     liveSupported?: boolean;
@@ -240,7 +218,7 @@ export async function createLiveSessionApi(
     }),
   });
 
-  const data = (await res.json()) as Partial<LiveSessionBootstrapResponse> & {
+  const data = (await readApiJson(res)) as Partial<LiveSessionBootstrapResponse> & {
     ok: boolean;
     code?: string;
     message?: string;
@@ -274,7 +252,7 @@ export async function executeLiveRagToolApi(params: {
     body: JSON.stringify(params),
   });
 
-  const data = (await res.json()) as Partial<LiveRagToolResponse> & {
+  const data = (await readApiJson(res)) as Partial<LiveRagToolResponse> & {
     ok: boolean;
     code?: string;
     message?: string;
@@ -303,11 +281,11 @@ export async function endLiveSessionApi(
       keepalive: Boolean(options?.keepalive),
       body: JSON.stringify({ interactionId }),
     });
-    const data = (await res.json()) as {
+    const data = (await readApiJson(res)) as {
       ok?: boolean;
       liveUsage?: LiveQuotaSnapshot;
     };
-    return data.liveUsage || null;
+    return res.ok && data.ok ? data.liveUsage || null : null;
   } catch {
     return null;
   }

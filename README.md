@@ -1,6 +1,8 @@
-# My EV Assistant — EVO Intelligent EV Companion (v1.0)
+# My EV Assistant — EVO Intelligent EV Companion (v1.1)
 
 ผู้ช่วยอัจฉริยะส่วนตัวสำหรับเจ้าของรถยนต์ไฟฟ้า (EV) ที่ทำงานร่วมกับ **Google Gemini API (Free Tier)**, **Firebase Authentication & Cloud Firestore (Spark Plan)** และ **Vercel Hobby Plan** โดยออกแบบให้มีค่าใช้จ่าย **0 บาท** และรองรับการติดตั้งเป็น **Progressive Web App (PWA)** บนมือถือ
+
+> สำหรับรุ่นแก้ไขนี้ โปรดอ่าน [UPDATE-TH.md](UPDATE-TH.md) ก่อน Deploy โดยต้องตั้งค่าบริการแบบ Free Tier จริง และตรวจสอบโควตา ไม่ใช่การรับประกันว่า API จะฟรีเสมอ
 
 ---
 

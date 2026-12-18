@@ -74,7 +74,7 @@ export const NavigationShell: React.FC<NavigationShellProps> = ({
         </nav>
 
         <div className="border-t border-[#00E5FF]/10 px-5 py-3 text-[11px] text-[#F1F6FF]/45">
-          EVO Intelligent Companion · v1.0
+          EVO Intelligent Companion · v1.1
         </div>
       </aside>
 
