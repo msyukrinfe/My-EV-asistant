@@ -48,10 +48,34 @@ interface MemoryLiveState {
 
 const memoryLiveByUid = new Map<string, MemoryLiveState>();
 
-function quotaStorageUnavailable(): GeminiServiceError {
+/** Diagnose without emitting credentials, IDs, request data or raw error text. */
+function quotaStorageUnavailable(stage: string, error?: unknown): GeminiServiceError {
+  const record = error && typeof error === 'object'
+    ? error as { code?: unknown; message?: unknown }
+    : {};
+  const code = String(record.code ?? '').toLowerCase();
+  const message = typeof record.message === 'string' ? record.message.toLowerCase() : '';
+  const check = (numeric: string, label: string) =>
+    code === numeric || code.replace(/-/g, '_') === label ||
+    message.includes(label) || message.includes(label.replace(/_/g, ' '));
+  let reason = 'FIRESTORE_OTHER';
+  if (stage === 'missing-admin') reason = 'FIRESTORE_ADMIN_MISSING';
+  else if (message.includes('invalid_grant') || message.includes('invalid jwt') ||
+      message.includes('invalid signature') || message.includes('private key') ||
+      code === 'app/invalid-credential') reason = 'FIRESTORE_INVALID_CREDENTIAL';
+  else if (check('7', 'permission_denied') || message.includes('missing or insufficient permissions')) reason = 'FIRESTORE_PERMISSION_DENIED';
+  else if (check('5', 'not_found') || message.includes('database does not exist')) reason = 'FIRESTORE_NOT_FOUND';
+  else if (check('8', 'resource_exhausted') || message.includes('quota exceeded')) reason = 'FIRESTORE_QUOTA_EXCEEDED';
+  else if (check('16', 'unauthenticated')) reason = 'FIRESTORE_UNAUTHENTICATED';
+  else if (check('9', 'failed_precondition')) reason = 'FIRESTORE_FAILED_PRECONDITION';
+  else if (check('14', 'unavailable')) reason = 'FIRESTORE_UNAVAILABLE';
+  else if (check('4', 'deadline_exceeded')) reason = 'FIRESTORE_TIMEOUT';
+  else if (check('3', 'invalid_argument')) reason = 'FIRESTORE_INVALID_ARGUMENT';
+  else if (message.includes('cannot find module') || message.includes('module not found')) reason = 'FIRESTORE_DEPENDENCY_MISSING';
+  console.warn('[EVO Live quota]', { stage, reason, grpcCode: /^\d{1,2}$/.test(code) ? code : undefined });
   return new GeminiServiceError(
     503, 'LIVE_QUOTA_STORAGE_UNAVAILABLE',
-    'ระบบควบคุมโควตา Live Voice ไม่สามารถเชื่อมต่อ Firestore ได้ โปรดตรวจสอบ Firebase Admin, Project ID และ Database ID ก่อนใช้งาน'
+    `ระบบควบคุมโควตา Live Voice ไม่สามารถเชื่อมต่อ Firestore ได้ (วินิจฉัย: ${reason} / ${stage})`
   );
 }
 
@@ -59,17 +83,16 @@ function getLiveQuotaDatabase() {
   try {
     const cfg = getServerConfig();
     const adminDb = getAdminFirestoreIfAvailable();
-    // Memory mode is only suitable for a single local development process.
     if (!adminDb && (process.env.VERCEL === '1' || process.env.NODE_ENV === 'production' ||
       cfg.firebaseClientEmail || cfg.firebasePrivateKey)) {
-      throw quotaStorageUnavailable();
+      throw quotaStorageUnavailable('missing-admin');
     }
     return adminDb;
-  } catch {
-    throw quotaStorageUnavailable();
+  } catch (err) {
+    if (err instanceof GeminiServiceError) throw err;
+    throw quotaStorageUnavailable('initialize', err);
   }
 }
-
 
 function getTodayDateId(): string {
   // UTC+7 (Asia/Bangkok) for Thai owner daily quota clarity
@@ -155,8 +178,8 @@ export async function getLiveQuotaSnapshot(uid: string): Promise<LiveQuotaSnapsh
         storageMode: 'firestore-transaction',
         persistentAcrossInstances: true,
       };
-    } catch {
-      throw quotaStorageUnavailable();
+    } catch (err) {
+      throw quotaStorageUnavailable('read-status', err);
     }
   }
 
@@ -284,7 +307,7 @@ export async function acquireLiveSessionSlot(uid: string): Promise<{
       return { reservationId, startedAtMs: now, expiresAtMs, snapshot };
     } catch (err) {
       if (err instanceof LiveQuotaError) throw err;
-      throw quotaStorageUnavailable();
+      throw quotaStorageUnavailable('reserve-session', err);
     }
   }
 
@@ -352,7 +375,7 @@ export async function activateLiveSessionSlot(
       return await getLiveQuotaSnapshot(uid);
     } catch (err) {
       if (err instanceof GeminiServiceError) throw err;
-      throw quotaStorageUnavailable();
+      throw quotaStorageUnavailable('activate-session', err);
     }
   }
 
@@ -451,8 +474,8 @@ export async function releaseLiveSessionSlot(
       });
 
       return snapshot;
-    } catch {
-      throw quotaStorageUnavailable();
+    } catch (err) {
+      throw quotaStorageUnavailable('release-session', err);
     }
   }
 
