@@ -137,7 +137,7 @@ export interface UsageSnapshot {
   dailyLimit: number;
   minuteUsed: number;
   minuteLimit: number;
-  storageMode: 'firestore-transaction' | 'server-memory';
+  storageMode: 'firestore-transaction' | 'redis-transaction' | 'server-memory';
 }
 
 export type EvoLiveState =
@@ -159,7 +159,7 @@ export interface LiveQuotaSnapshot {
   activeSessionId: string | null;
   activeExpiresAt: number | null;
   quotaExhaustedToday: boolean;
-  storageMode: 'firestore-transaction' | 'server-memory';
+  storageMode: 'firestore-transaction' | 'redis-transaction' | 'server-memory';
   persistentAcrossInstances: boolean;
 }
 

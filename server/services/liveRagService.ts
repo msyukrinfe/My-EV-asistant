@@ -1,4 +1,5 @@
 import { getServerConfig } from '../config/env.ts';
+import { usesRedisQuota } from './redisQuotaService.ts';
 import { getAdminFirestoreIfAvailable } from './authService.ts';
 
 const THAI_STOP_WORDS = new Set([
@@ -257,7 +258,7 @@ export async function searchManualForLiveSession(params: {
 }): Promise<LiveRagResult> {
   const cfg = getServerConfig();
   const maxChunks = Math.min(Math.max(params.maxChunks ?? 4, 1), 5);
-  const adminDb = getAdminFirestoreIfAvailable();
+  const adminDb = usesRedisQuota() ? null : getAdminFirestoreIfAvailable();
 
   let manualDocs: StoredManualDoc[] = [];
 

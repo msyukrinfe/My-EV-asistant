@@ -1,3 +1,5 @@
+import { redisChatQuota, redisDuplicateRequest, usesRedisQuota } from './redisQuotaService.ts';
+import { GeminiServiceError } from './geminiService.ts';
 import { FieldValue } from 'firebase-admin/firestore';
 import { getServerConfig } from '../config/env.ts';
 import { getAdminFirestoreIfAvailable } from './authService.ts';
@@ -8,7 +10,7 @@ export interface UsageSnapshot {
   dailyLimit: number;
   minuteUsed: number;
   minuteLimit: number;
-  storageMode: 'firestore-transaction' | 'server-memory';
+  storageMode: 'firestore-transaction' | 'redis-transaction' | 'server-memory';
 }
 
 export class RateLimitError extends Error {
@@ -47,8 +49,9 @@ function pruneOldRequestIds(now: number): void {
   }
 }
 
-export function checkDuplicateRequestId(uid: string, requestId: string | undefined): boolean {
+export async function checkDuplicateRequestId(uid: string, requestId: string | undefined): Promise<boolean> {
   if (!requestId) return false;
+  if (usesRedisQuota()) return redisDuplicateRequest(uid, requestId);
   const now = Date.now();
   pruneOldRequestIds(now);
   const compositeKey = `${uid}:${requestId}`;
@@ -64,6 +67,11 @@ export async function getUsageSnapshot(uid: string): Promise<UsageSnapshot> {
   const cfg = getServerConfig();
   const dateId = getTodayDateId();
   const now = Date.now();
+  if (usesRedisQuota()) {
+    const result = await redisChatQuota({ uid, dateId, now, dailyLimit: cfg.maxAiRequestsPerDay, minuteLimit: cfg.maxAiRequestsPerMinute, consume: false });
+    return { dateId, dailyUsed: result.dailyUsed, dailyLimit: cfg.maxAiRequestsPerDay,
+      minuteUsed: result.minuteUsed, minuteLimit: cfg.maxAiRequestsPerMinute, storageMode: 'redis-transaction' };
+  }
   const adminDb = getAdminFirestoreIfAvailable();
 
   if (adminDb) {
@@ -111,6 +119,15 @@ export async function consumeAiQuotaOrThrow(uid: string): Promise<UsageSnapshot>
   const cfg = getServerConfig();
   const dateId = getTodayDateId();
   const now = Date.now();
+  if (usesRedisQuota()) {
+    const result = await redisChatQuota({ uid, dateId, now, dailyLimit: cfg.maxAiRequestsPerDay, minuteLimit: cfg.maxAiRequestsPerMinute, consume: true });
+    const usage: UsageSnapshot = { dateId, dailyUsed: result.dailyUsed, dailyLimit: cfg.maxAiRequestsPerDay,
+      minuteUsed: result.minuteUsed, minuteLimit: cfg.maxAiRequestsPerMinute, storageMode: 'redis-transaction' };
+    if (result.code !== 'OK') throw new RateLimitError(result.code,
+      result.code === 'DAILY_LIMIT_REACHED' ? 'ใช้งาน AI ครบโควตาวันนี้แล้ว' : 'ส่งคำขอถี่เกินไป กรุณารอสักครู่',
+      result.retryAfterSeconds, usage);
+    return usage;
+  }
   const adminDb = getAdminFirestoreIfAvailable();
 
   if (adminDb) {
@@ -186,6 +203,9 @@ export async function consumeAiQuotaOrThrow(uid: string): Promise<UsageSnapshot>
     }
   }
 
+  if (process.env.VERCEL === '1' || process.env.NODE_ENV === 'production') {
+    throw new GeminiServiceError(503, 'AI_QUOTA_STORAGE_UNAVAILABLE', 'ระบบควบคุมโควตา AI ไม่พร้อมใช้งาน กรุณาตรวจสอบการตั้งค่า Redis หรือ Firestore');
+  }
   let state = memoryUsageByUid.get(uid);
   if (!state || state.dateId !== dateId) {
     state = { dateId, dailyCount: 0, minuteTimestamps: [] };

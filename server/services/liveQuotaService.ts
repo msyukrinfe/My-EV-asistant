@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { FieldValue } from 'firebase-admin/firestore';
 import { getServerConfig } from '../config/env.ts';
 import { getAdminFirestoreIfAvailable } from './authService.ts';
+import { redisLiveQuota, usesRedisQuota } from './redisQuotaService.ts';
 import { GeminiServiceError } from './geminiService.ts';
 
 export interface LiveQuotaSnapshot {
@@ -12,7 +13,7 @@ export interface LiveQuotaSnapshot {
   activeSessionId: string | null;
   activeExpiresAt: number | null;
   quotaExhaustedToday: boolean;
-  storageMode: 'firestore-transaction' | 'server-memory';
+  storageMode: 'firestore-transaction' | 'redis-transaction' | 'server-memory';
   persistentAcrossInstances: boolean;
 }
 
@@ -137,10 +138,23 @@ function buildSnapshotFromMemory(
   };
 }
 
+function redisSnapshot(result: Awaited<ReturnType<typeof redisLiveQuota>>, dateId: string, cfg: ReturnType<typeof getServerConfig>): LiveQuotaSnapshot {
+  return {
+    dateId, dailyUsed: result.dailyUsed, dailyLimit: cfg.maxLiveSessionsPerDay,
+    maxSessionSeconds: cfg.maxLiveSessionSeconds, activeSessionId: result.activeSessionId,
+    activeExpiresAt: result.activeExpiresAt, quotaExhaustedToday: result.quotaExhaustedToday,
+    storageMode: 'redis-transaction', persistentAcrossInstances: true,
+  };
+}
+
 export async function getLiveQuotaSnapshot(uid: string): Promise<LiveQuotaSnapshot> {
   const cfg = getServerConfig();
   const dateId = getTodayDateId();
   const now = Date.now();
+  if (usesRedisQuota()) {
+    const result = await redisLiveQuota({ uid, dateId, now, dailyLimit: cfg.maxLiveSessionsPerDay, action: 'status' });
+    return redisSnapshot(result, dateId, cfg);
+  }
   const adminDb = getLiveQuotaDatabase();
 
   if (adminDb) {
@@ -198,6 +212,14 @@ export async function acquireLiveSessionSlot(uid: string): Promise<{
   const now = Date.now();
   const reservationId = `live_${crypto.randomUUID()}`;
   const expiresAtMs = now + cfg.maxLiveSessionSeconds * 1000;
+  if (usesRedisQuota()) {
+    const result = await redisLiveQuota({ uid, dateId, now, dailyLimit: cfg.maxLiveSessionsPerDay, action: 'reserve', ref: reservationId, expiresAtMs });
+    const snapshot = redisSnapshot(result, dateId, cfg);
+    if (result.code === 'LIVE_SESSION_ALREADY_ACTIVE') throw new LiveQuotaError(409, result.code, 'กำลังมีเซสชันเปิดอยู่ กรุณาจบเซสชันเดิมก่อนเริ่มใหม่', snapshot);
+    if (result.code === 'LIVE_DAILY_LIMIT_REACHED') throw new LiveQuotaError(429, result.code, 'ใช้งานครบโควตา EVO Live Voice วันนี้แล้ว', snapshot);
+    if (result.code !== 'OK') throw new GeminiServiceError(409, 'LIVE_SLOT_EXPIRED', 'สิทธิ์เริ่มเซสชันหมดอายุ');
+    return { reservationId, startedAtMs: now, expiresAtMs, snapshot };
+  }
   const adminDb = getLiveQuotaDatabase();
 
   if (adminDb) {
@@ -359,6 +381,12 @@ export async function activateLiveSessionSlot(
 ): Promise<LiveQuotaSnapshot> {
   const cfg = getServerConfig();
   const dateId = getTodayDateId();
+  if (usesRedisQuota()) {
+    const result = await redisLiveQuota({ uid, dateId, now: Date.now(), dailyLimit: cfg.maxLiveSessionsPerDay,
+      action: 'activate', ref: reservationId, interactionId, expiresAtMs });
+    if (result.code !== 'OK') throw new GeminiServiceError(409, 'LIVE_SLOT_EXPIRED', 'สิทธิ์เริ่มเซสชันหมดอายุหรือไม่ตรงกับคำขอ');
+    return redisSnapshot(result, dateId, cfg);
+  }
   const adminDb = getLiveQuotaDatabase();
 
   if (adminDb) {
@@ -397,6 +425,11 @@ export async function releaseLiveSessionSlot(
 ): Promise<LiveQuotaSnapshot> {
   const cfg = getServerConfig();
   const dateId = getTodayDateId();
+  if (usesRedisQuota()) {
+    const result = await redisLiveQuota({ uid, dateId, now: Date.now(), dailyLimit: cfg.maxLiveSessionsPerDay,
+      action: 'release', ref: sessionRefId, markExhausted: options?.markQuotaExhausted });
+    return redisSnapshot(result, dateId, cfg);
+  }
   const adminDb = getLiveQuotaDatabase();
 
   if (adminDb) {

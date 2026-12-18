@@ -1,0 +1,53 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { redisChatQuota, redisLiveQuota, redisDuplicateRequest, usesRedisQuota } from '../server/services/redisQuotaService.ts';
+import { getUsageSnapshot, consumeAiQuotaOrThrow, checkDuplicateRequestId } from '../server/services/rateLimitService.ts';
+import { acquireLiveSessionSlot, activateLiveSessionSlot, releaseLiveSessionSlot, getLiveQuotaSnapshot } from '../server/services/liveQuotaService.ts';
+
+test('Redis quota endpoints send an authenticated server-only command and fail closed', async (t) => {
+  process.env.UPSTASH_REDIS_REST_URL = 'https://unit-test.upstash.io';
+  process.env.UPSTASH_REDIS_REST_TOKEN = 'unit-test-token';
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; delete process.env.UPSTASH_REDIS_REST_URL; delete process.env.UPSTASH_REDIS_REST_TOKEN; });
+  const chat = { uid: 'test-uid', dateId: '2026-12-18', now: 123456, dailyLimit: 15, minuteLimit: 3, consume: true };
+  let result: unknown = ['OK', 1, 1, 0];
+  let calls = 0;
+  globalThis.fetch = async (url, init) => {
+    calls++;
+    assert.equal(url, 'https://unit-test.upstash.io/');
+    assert.equal((init?.headers as Record<string, string>).Authorization, 'Bearer unit-test-token');
+    const cmd = JSON.parse(init?.body as string) as string[];
+    assert.ok(!JSON.stringify(cmd).includes('test-uid'));
+    return Response.json({ result });
+  };
+  assert.equal(usesRedisQuota(), true);
+  assert.deepEqual(await redisChatQuota(chat), { code: 'OK', dailyUsed: 1, minuteUsed: 1, retryAfterSeconds: 0 });
+  assert.equal((await getUsageSnapshot('test-uid')).storageMode, 'redis-transaction');
+  result = ['MINUTE_LIMIT_REACHED', 3, 3, 15];
+  await assert.rejects(consumeAiQuotaOrThrow('test-uid'), { code: 'MINUTE_LIMIT_REACHED' });
+  result = 'OK';
+  assert.equal(await redisDuplicateRequest('test-uid', 'req-test'), false);
+  result = null;
+  assert.equal(await checkDuplicateRequestId('test-uid', 'req-test'), true);
+  result = ['OK', 1, 0, 'pending', 123999];
+  assert.equal((await redisLiveQuota({ uid: 'test-uid', dateId: chat.dateId, now: chat.now, dailyLimit: 5, action: 'status' })).activeSessionId, 'pending');
+  assert.equal((await getLiveQuotaSnapshot('test-uid')).persistentAcrossInstances, true);
+  result = ['LIVE_SESSION_ALREADY_ACTIVE', 1, 0, 'pending', 123999];
+  await assert.rejects(acquireLiveSessionSlot('test-uid'), { code: 'LIVE_SESSION_ALREADY_ACTIVE' });
+  result = ['LIVE_SLOT_EXPIRED', 1, 0, '', 0];
+  await assert.rejects(activateLiveSessionSlot('test-uid', 'pending', 'session-test', 123999), { code: 'LIVE_SLOT_EXPIRED' });
+  result = ['OK', 1, 0, '', 0];
+  assert.equal((await releaseLiveSessionSlot('test-uid', 'session-test')).activeSessionId, null);
+  const previousCalls = calls;
+  delete process.env.UPSTASH_REDIS_REST_TOKEN;
+  await assert.rejects(getLiveQuotaSnapshot('test-uid'), { code: 'REDIS_QUOTA_UNAVAILABLE' });
+  assert.equal(calls, previousCalls);
+  process.env.UPSTASH_REDIS_REST_TOKEN = 'unit-test-token';
+  globalThis.fetch = async () => new Response('server error with secret', { status: 503 });
+  await assert.rejects(consumeAiQuotaOrThrow('test-uid'), (err: unknown) => {
+    assert.ok(err instanceof Error);
+    assert.equal((err as Error & { code?: string }).code, 'REDIS_QUOTA_UNAVAILABLE');
+    assert.ok(!err.message.includes('secret'));
+    return true;
+  });
+});

@@ -1,3 +1,4 @@
+import { redisQuotaConfigured, usesRedisQuota } from '../services/redisQuotaService.ts';
 import { getServerConfig } from '../config/env.ts';
 import { AuthError, verifyOwnerRequest } from '../services/authService.ts';
 import {
@@ -101,6 +102,8 @@ export async function handleHealthRequest(): Promise<ApiResponse> {
       hasOwnerAllowlist: Boolean(cfg.ownerEmail || cfg.ownerUid),
       hasFirebaseProject: Boolean(cfg.firebaseProjectId),
       adminFirestoreEnabled: Boolean(cfg.firebaseClientEmail && cfg.firebasePrivateKey),
+      quotaStorage: usesRedisQuota() ? "redis" : "firestore",
+      redisQuotaConfigured: redisQuotaConfigured(),
       configuredModel: cfg.geminiModel,
       liveModel: cfg.geminiLiveModel,
       liveSupported: Boolean(cfg.geminiApiKey && (cfg.ownerEmail || cfg.ownerUid)),
@@ -336,7 +339,7 @@ export async function handleChatOrVisionRequest(
 
     const payload = body as Record<string, unknown>;
     const requestId = sanitizeString(payload.requestId, 100);
-    if (requestId && checkDuplicateRequestId(owner.uid, requestId)) {
+    if (requestId && await checkDuplicateRequestId(owner.uid, requestId)) {
       return {
         status: 409,
         body: {
